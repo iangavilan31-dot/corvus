@@ -185,6 +185,36 @@ async def memories(limit: int = 400):
         return JSONResponse({"count": 0, "memories": [], "error": str(e)})
 
 
+@router.get("/brain/graph")
+async def brain_graph(limit: int = 4000, k: int = 3):
+    """Nodes + SEMANTIC edges for the spatial brain — every vault note as a
+    colored particle, connected to its nearest neighbors in meaning-space.
+    Edges come from the embeddings cache (instant once built)."""
+    try:
+        from core.obsidian_brain import obsidian_brain
+        from core.semantic_memory import semantic_memory
+        g = obsidian_brain.serve_graph(view='global', max_nodes=limit)
+        nodes = [
+            {
+                "id": n.get('id'), "label": n.get('label') or n.get('id'),
+                "type": n.get('type', 'note'),
+                "weight": float(n.get('weight', 0.5)),
+                "tags": n.get('tags', []),
+            } for n in g.get('nodes', []) if n.get('id')
+        ]
+        edges = await asyncio.to_thread(semantic_memory.graph_edges, k)
+        # Only edges whose both ends are served nodes
+        ids = {n["id"] for n in nodes}
+        edges = [e for e in edges if e["a"] in ids and e["b"] in ids]
+        return JSONResponse({
+            "count": len(nodes), "nodes": nodes,
+            "edge_count": len(edges), "edges": edges,
+            "semantic": semantic_memory.stats(),
+        })
+    except Exception as e:
+        return JSONResponse({"count": 0, "nodes": [], "edges": [], "error": str(e)})
+
+
 @router.get("/memory")
 async def memory_content(id: str):
     """The REAL content behind a brain particle — title, body, the day it's

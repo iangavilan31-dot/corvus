@@ -10,7 +10,7 @@
 // Lives inside DarkOrb's R3F Canvas (same world as the cognition field).
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useFrame, useLoader } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { Html } from '@react-three/drei'
 import * as THREE from 'three'
 import { getHand, getHandB, getSkeleton } from './handTracker'
@@ -160,7 +160,9 @@ function buildBrainLayout(memories: Memory[]): {
   const ordered: Memory[] = []
   for (const b of buckets) ordered.push(...b)
 
-  const AMBIENT = 700
+  // Fill the brain to a constant visual density: real memories first, then
+  // ambient dust. A 1000-note vault reads as ~3000 living points.
+  const AMBIENT = Math.max(600, 3000 - ordered.length)
   const N = ordered.length + AMBIENT
   const positions = new Float32Array(N * 3)
   const categories = new Int8Array(N)
@@ -230,19 +232,24 @@ export function getBrainSpotlight(): CategoryKey | null { return spotlight.cat }
 export interface Memory { id: string; label: string; type: string; weight: number; tags?: string[] }
 let MEMORIES: Memory[] | null = null
 let BRAIN_HAS_MEM_CACHE: Float32Array | null = null
+// SEMANTIC edges (embedding-similarity pairs) + memory-id → particle index.
+let SEM_EDGES: { a: string; b: string; s: number }[] = []
+let MEM_INDEX: Map<string, number> = new Map()
+let DATA_REV = 0                     // bumps when brain data changes
 const memoryListeners = new Set<() => void>()
-function notifyMemories() { memoryListeners.forEach(l => l()) }
+function notifyMemories() { DATA_REV++; memoryListeners.forEach(l => l()) }
 
-// Fire once at module load — it's cheap and likely done before the user
-// even spawns a brain.
-fetch('/api/memories?limit=1500').then(r => r.json()).then(j => {
-  const raw = (j.memories || []) as Memory[]
+// Fire once at module load — the FULL vault plus real semantic edges.
+fetch('/api/brain/graph?limit=4000').then(r => r.json()).then(j => {
+  const raw = (j.nodes || []) as Memory[]
+  SEM_EDGES = (j.edges || []) as { a: string; b: string; s: number }[]
   // Lay out the brain semantically — memories cluster into their category
   // lobe, ambient noise fills the rest.
   const layout = buildBrainLayout(raw)
   BRAIN_POS_CACHE = layout.positions
   BRAIN_CAT_CACHE = layout.categories
   MEMORIES = layout.orderedMemories
+  MEM_INDEX = new Map(MEMORIES.map((m, i) => [m.id, i]))
   const N = layout.positions.length / 3
   const arr = new Float32Array(N)
   for (let i = 0; i < MEMORIES.length; i++) arr[i] = 1
@@ -332,19 +339,30 @@ export function openMemoryAtHand(): boolean {
   const at = screenToWorld(rx, ry, h.depth)
   let bestPt: THREE.Vector3 | null = null
   let bestK = -1, bestD = 9999
+  let bestObj: SObj | null = null
   for (const o of objects) {
     if (o.type !== 'brain' || !o.brainLocal) continue
-    const N = o.brainLocal.length / 3
+    // Only memory-BEARING particles are pluckable (the first MEMORIES.length
+    // in particle order) — ambient dust carries no note, and skipping it
+    // makes the scan ~3× cheaper.
+    const N = Math.min(o.brainLocal.length / 3, MEMORIES?.length ?? 0)
     for (let k = 0; k < N; k++) {
       const wx = o.brainLocal[k * 3] * o.scale + o.pos.x
       const wy = o.brainLocal[k * 3 + 1] * o.scale + o.pos.y
       const wz = o.brainLocal[k * 3 + 2] * o.scale + o.pos.z
       const dx = wx - at.x, dy = wy - at.y, dz = wz - at.z
       const d = dx * dx + dy * dy + dz * dz
-      if (d < bestD) { bestD = d; bestPt = new THREE.Vector3(wx, wy, wz); bestK = k }
+      if (d < bestD) { bestD = d; bestK = k; bestObj = o }
     }
   }
-  if (!bestPt || bestD > 9) return false        // reticle wasn't over a dot
+  if (bestObj && bestK >= 0 && bestD <= 9) {
+    bestPt = new THREE.Vector3(
+      bestObj.brainLocal![bestK * 3] * bestObj.scale + bestObj.pos.x,
+      bestObj.brainLocal![bestK * 3 + 1] * bestObj.scale + bestObj.pos.y,
+      bestObj.brainLocal![bestK * 3 + 2] * bestObj.scale + bestObj.pos.z,
+    )
+  }
+  if (!bestPt) return false                     // reticle wasn't over a dot
   const m2 = makeObj('memory', bestPt)
   m2.grab = 'free'                                // opens in place, floating
   const mem = MEMORIES && bestK >= 0 && bestK < MEMORIES.length ? MEMORIES[bestK] : null
@@ -432,7 +450,12 @@ function holoMaterial(tint = '#7fd4ff', fill = 0.10) {
 // ─── Brain (the headline object) ────────────────────────────────────────────
 // Procedural brain-shape point cloud + nearest-neighbour edges that pulse.
 
+// Built geometry cached at MODULE level keyed by data revision — spawning a
+// second brain (or respawning after dismiss) reuses it instantly.
+let BRAIN_GEO_CACHE: { rev: number; pts: THREE.BufferGeometry; edges: THREE.BufferGeometry; semantic: boolean } | null = null
+
 function buildBrainGeometry() {
+  if (BRAIN_GEO_CACHE && BRAIN_GEO_CACHE.rev === DATA_REV) return BRAIN_GEO_CACHE
   // Positions come from the shared cache so pluck-search and render agree.
   const pos = BRAIN_POS_CACHE
   const N = pos.length / 3
@@ -464,25 +487,81 @@ function buildBrainGeometry() {
   g.setAttribute('aHasMem', new THREE.BufferAttribute(memA, 1))
   g.setAttribute('aCat', new THREE.BufferAttribute(catA, 1))
 
-  // sparse neighbour edges (synapse-like) — deterministic
-  const li: number[] = []
-  for (let i = 0; i < N; i++) {
-    let bestJ = -1, bestD = 999
-    for (let k = 0; k < 6; k++) {
-      const j = Math.floor(rnd() * N)
-      if (j === i) continue
-      const dx = pos[i*3]-pos[j*3], dy = pos[i*3+1]-pos[j*3+1], dz = pos[i*3+2]-pos[j*3+2]
-      const d = Math.sqrt(dx*dx + dy*dy + dz*dz)
-      if (d < bestD) { bestD = d; bestJ = j }
+  // ── Edges ────────────────────────────────────────────────────────────────
+  // SEMANTIC when available: every line is a REAL meaning-link between two of
+  // the user's notes (embedding similarity), colored by its endpoints'
+  // categories with a slow signal-pulse. Fallback: sparse random neighbours.
+  const ePos: number[] = []
+  const eCol: number[] = []
+  const ePhase: number[] = []
+  const eStr: number[] = []
+  let semantic = false
+  if (SEM_EDGES.length && MEM_INDEX.size) {
+    semantic = true
+    for (const e of SEM_EDGES) {
+      const i = MEM_INDEX.get(e.a); const j = MEM_INDEX.get(e.b)
+      if (i === undefined || j === undefined) continue
+      const phase = rnd()
+      for (const k of [i, j]) {
+        ePos.push(pos[k*3], pos[k*3+1], pos[k*3+2])
+        const ci = BRAIN_CAT_CACHE[k]
+        const c = ci >= 0 ? catColors[ci] : ambient
+        eCol.push(c.r, c.g, c.b)
+        ePhase.push(phase)
+        eStr.push(e.s)
+      }
     }
-    if (bestJ < 0 || bestD > 0.5) continue
-    if (rnd() < 0.55) continue
-    li.push(pos[i*3], pos[i*3+1], pos[i*3+2], pos[bestJ*3], pos[bestJ*3+1], pos[bestJ*3+2])
+  } else {
+    for (let i = 0; i < N; i++) {
+      let bestJ = -1, bestD = 999
+      for (let k = 0; k < 6; k++) {
+        const j = Math.floor(rnd() * N)
+        if (j === i) continue
+        const dx = pos[i*3]-pos[j*3], dy = pos[i*3+1]-pos[j*3+1], dz = pos[i*3+2]-pos[j*3+2]
+        const d = Math.sqrt(dx*dx + dy*dy + dz*dz)
+        if (d < bestD) { bestD = d; bestJ = j }
+      }
+      if (bestJ < 0 || bestD > 0.5) continue
+      if (rnd() < 0.55) continue
+      const phase = rnd()
+      for (const k of [i, bestJ]) {
+        ePos.push(pos[k*3], pos[k*3+1], pos[k*3+2])
+        eCol.push(0.65, 0.66, 0.68)
+        ePhase.push(phase)
+        eStr.push(0.6)
+      }
+    }
   }
   const eg = new THREE.BufferGeometry()
-  eg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(li), 3))
-  return { pts: g, edges: eg, count: N }
+  eg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(ePos), 3))
+  eg.setAttribute('aCol', new THREE.BufferAttribute(new Float32Array(eCol), 3))
+  eg.setAttribute('aPhase', new THREE.BufferAttribute(new Float32Array(ePhase), 1))
+  eg.setAttribute('aStr', new THREE.BufferAttribute(new Float32Array(eStr), 1))
+  BRAIN_GEO_CACHE = { rev: DATA_REV, pts: g, edges: eg, semantic }
+  return BRAIN_GEO_CACHE
 }
+
+// Edge shader — colored synapses that carry a slow travelling pulse. Stronger
+// semantic links glow brighter; the whole web breathes rather than strobes.
+const EDGE_VERT = /* glsl */`
+  attribute vec3 aCol; attribute float aPhase; attribute float aStr;
+  varying vec3 vCol; varying float vPhase; varying float vStr;
+  void main(){
+    vCol = aCol; vPhase = aPhase; vStr = aStr;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`
+const EDGE_FRAG = /* glsl */`
+  precision highp float;
+  varying vec3 vCol; varying float vPhase; varying float vStr;
+  uniform float uTime;
+  void main(){
+    float pulse = 0.5 + 0.5 * sin(uTime * 1.3 + vPhase * 6.28318);
+    float strength = smoothstep(0.55, 0.95, vStr);
+    float a = (0.05 + 0.16 * pulse) * (0.45 + strength * 0.9);
+    gl_FragColor = vec4(vCol * (0.55 + pulse * 0.65), a);
+  }
+`
 
 const BRAIN_VERT = /* glsl */`
   attribute vec3 aCol; attribute float aSize; attribute float aHasMem;
@@ -539,12 +618,14 @@ function Brain({ o }: { o: SObj }) {
     uniforms: { uTime: { value: 0 }, uSpot: { value: -1 } },
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   }), [])
-  const emat = useMemo(() => new THREE.LineBasicMaterial({
-    color: '#cfd2d5', transparent: true, opacity: 0.16,
-    depthWrite: false, blending: THREE.AdditiveBlending,
+  const emat = useMemo(() => new THREE.ShaderMaterial({
+    vertexShader: EDGE_VERT, fragmentShader: EDGE_FRAG,
+    uniforms: { uTime: { value: 0 } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   }), [])
   useFrame(({ clock }) => {
     pmat.uniforms.uTime.value = clock.elapsedTime
+    emat.uniforms.uTime.value = clock.elapsedTime
     const spot = getBrainSpotlight()
     pmat.uniforms.uSpot.value = spot ? CAT_INDEX[spot] : -1
   })
@@ -557,60 +638,109 @@ function Brain({ o }: { o: SObj }) {
   )
 }
 
+// ─── Shared geometry cache ──────────────────────────────────────────────────
+// Geometries are immutable — build each ONCE at module scope and share across
+// every spawn. Rebuilding a 96×96 sphere + wireframe + edges per spawn was a
+// visible hitch; now spawning any object allocates nothing heavy.
+const GEO = (() => {
+  let cache: Record<string, THREE.BufferGeometry> | null = null
+  return () => {
+    if (cache) return cache
+    const box = new THREE.BoxGeometry(1.1, 1.1, 1.1)
+    const sphere = new THREE.SphereGeometry(0.85, 48, 48)
+    const torus = new THREE.TorusGeometry(0.85, 0.28, 24, 96)
+    cache = {
+      box,
+      boxEdges: new THREE.EdgesGeometry(box),
+      sphere,
+      sphereWire: new THREE.WireframeGeometry(new THREE.SphereGeometry(0.85, 20, 20)),
+      torus,
+      torusWire: new THREE.WireframeGeometry(new THREE.TorusGeometry(0.85, 0.28, 12, 48)),
+      globe: new THREE.SphereGeometry(1, 64, 64),
+      globeWire: new THREE.WireframeGeometry(new THREE.IcosahedronGeometry(1.005, 3)),
+      globeRim: new THREE.SphereGeometry(1.04, 48, 48),
+      baseRing: new THREE.RingGeometry(1.05, 1.18, 96),
+      affordRing: new THREE.RingGeometry(1.08, 1.12, 96),
+      anchorDot: new THREE.SphereGeometry(0.10, 16, 16),
+      handleDot: new THREE.SphereGeometry(0.045, 16, 16),
+      handleRing: new THREE.RingGeometry(0.16, 0.185, 48),
+      memDot: new THREE.SphereGeometry(0.055, 16, 16),
+    }
+    return cache
+  }
+})()
+
 // ─── Globe ──────────────────────────────────────────────────────────────────
-// Real Earth (NASA-style imagery via the free Three.js CDN texture) with a
-// holographic wireframe overlay. Falls back gracefully if the texture
-// network-fetch fails — the wireframe + hologram fill still reads as Earth.
-const EARTH_TEX_URL = 'https://threejs.org/examples/textures/planets/earth_atmos_2048.jpg'
+// Real Earth imagery, served LOCALLY (no CDN) and loaded WITHOUT Suspense —
+// the old useLoader approach suspended the ENTIRE scene (every object blanked)
+// while a 2048px texture came over the network. Now the globe spawns
+// instantly as a hologram and the skin fades in when the texture is ready.
+const EARTH_TEX_URL = '/textures/earth_atmos_2048.jpg'
+let EARTH_TEX: THREE.Texture | null = null
+const earthTexListeners = new Set<() => void>()
+new THREE.TextureLoader().load(EARTH_TEX_URL, t => {
+  t.colorSpace = THREE.SRGBColorSpace
+  EARTH_TEX = t
+  earthTexListeners.forEach(l => l())
+}, undefined, () => { /* offline → hologram-only globe, still instant */ })
 
 function Globe({ o: _o }: { o: SObj }) {
-  // useLoader will Suspense until the texture is ready
-  const tex = useLoader(THREE.TextureLoader, EARTH_TEX_URL)
-  const sphereGeom = useMemo(() => new THREE.SphereGeometry(1, 96, 96), [])
-  const wireGeom = useMemo(() =>
-    new THREE.WireframeGeometry(new THREE.IcosahedronGeometry(1.005, 4)), [])
+  const [, setRev] = useState(0)
+  useEffect(() => {
+    if (EARTH_TEX) return
+    const l = () => setRev(v => v + 1)
+    earthTexListeners.add(l); return () => { earthTexListeners.delete(l) }
+  }, [])
+  const g = GEO()
   const skinMat = useMemo(() => new THREE.MeshBasicMaterial({
-    map: tex, transparent: true, opacity: 0.86,
-  }), [tex])
+    map: EARTH_TEX, transparent: true, opacity: 0,
+  }), [EARTH_TEX ? 1 : 0])   // eslint-disable-line react-hooks/exhaustive-deps
   const wireMat = useMemo(() => new THREE.LineBasicMaterial({
     color: '#dfdfe2', transparent: true, opacity: 0.22,
     depthWrite: false, blending: THREE.AdditiveBlending,
   }), [])
   const rimMat = useMemo(() => holoMaterial('#d8dde2', 0.04), [])
-  const rimGeom = useMemo(() => new THREE.SphereGeometry(1.04, 64, 64), [])
-  useFrame(({ clock }) => { (rimMat.uniforms.uTime).value = clock.elapsedTime })
+  useFrame(({ clock }, dt) => {
+    (rimMat.uniforms.uTime).value = clock.elapsedTime
+    // fade the photographic skin in once the texture exists
+    const want = EARTH_TEX ? 0.86 : 0
+    skinMat.opacity += (want - skinMat.opacity) * Math.min(1, dt * 4)
+  })
   return (
     <group>
-      <mesh geometry={sphereGeom} material={skinMat} />
-      <lineSegments geometry={wireGeom} material={wireMat} />
-      <mesh geometry={rimGeom} material={rimMat} />
+      <mesh geometry={g.globe} material={skinMat} />
+      <lineSegments geometry={g.globeWire} material={wireMat} />
+      <mesh geometry={g.globeRim} material={rimMat} />
       <BaseRing />
     </group>
   )
 }
 
 // ─── Cube ───────────────────────────────────────────────────────────────────
+// Shared inner-dust geometry — identical drift pattern across cubes is
+// imperceptible and saves a rebuild per spawn.
+let CUBE_DUST: THREE.BufferGeometry | null = null
+function cubeDust() {
+  if (CUBE_DUST) return CUBE_DUST
+  const N = 70
+  const pos = new Float32Array(N * 3)
+  for (let i = 0; i < N; i++) {
+    pos[i*3]   = (Math.random() - 0.5) * 0.95
+    pos[i*3+1] = (Math.random() - 0.5) * 0.95
+    pos[i*3+2] = (Math.random() - 0.5) * 0.95
+  }
+  CUBE_DUST = new THREE.BufferGeometry()
+  CUBE_DUST.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  return CUBE_DUST
+}
+
 function Cube({ o: _o }: { o: SObj }) {
-  const geom = useMemo(() => new THREE.BoxGeometry(1.1, 1.1, 1.1), [])
-  const edges = useMemo(() => new THREE.EdgesGeometry(geom), [geom])
+  const g = GEO()
   const fillMat = useMemo(() => holoMaterial('#c8ccd0', 0.05), [])
   const edgeMat = useMemo(() => new THREE.LineBasicMaterial({
     color: '#f0f0f2', transparent: true, opacity: 0.75,
     depthWrite: false, blending: THREE.AdditiveBlending,
   }), [])
-  // tiny inner particles drifting
-  const dust = useMemo(() => {
-    const N = 70
-    const pos = new Float32Array(N * 3)
-    for (let i = 0; i < N; i++) {
-      pos[i*3]   = (Math.random() - 0.5) * 0.95
-      pos[i*3+1] = (Math.random() - 0.5) * 0.95
-      pos[i*3+2] = (Math.random() - 0.5) * 0.95
-    }
-    const g = new THREE.BufferGeometry()
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-    return g
-  }, [])
   const dustMat = useMemo(() => new THREE.PointsMaterial({
     size: 0.03, color: '#dfe2e5', transparent: true, opacity: 0.65,
     depthWrite: false, blending: THREE.AdditiveBlending,
@@ -618,9 +748,9 @@ function Cube({ o: _o }: { o: SObj }) {
   useFrame(({ clock }) => { (fillMat.uniforms.uTime).value = clock.elapsedTime })
   return (
     <group>
-      <mesh geometry={geom} material={fillMat} />
-      <lineSegments geometry={edges} material={edgeMat} />
-      <points geometry={dust} material={dustMat} />
+      <mesh geometry={g.box} material={fillMat} />
+      <lineSegments geometry={g.boxEdges} material={edgeMat} />
+      <points geometry={cubeDust()} material={dustMat} />
       <BaseRing />
     </group>
   )
@@ -628,30 +758,28 @@ function Cube({ o: _o }: { o: SObj }) {
 
 // Generic primitives kept simple — sphere and torus, holo-style.
 function Sphere({ o: _o }: { o: SObj }) {
-  const geom = useMemo(() => new THREE.SphereGeometry(0.85, 64, 64), [])
-  const wire = useMemo(() => new THREE.WireframeGeometry(geom), [geom])
+  const g = GEO()
   const fillMat = useMemo(() => holoMaterial('#c8ccd0', 0.08), [])
   const wireMat = useMemo(() => new THREE.LineBasicMaterial({
     color: '#e8e8eb', transparent: true, opacity: 0.40,
     depthWrite: false, blending: THREE.AdditiveBlending }), [])
   useFrame(({ clock }) => { (fillMat.uniforms.uTime).value = clock.elapsedTime })
   return <group>
-    <mesh geometry={geom} material={fillMat} />
-    <lineSegments geometry={wire} material={wireMat} />
+    <mesh geometry={g.sphere} material={fillMat} />
+    <lineSegments geometry={g.sphereWire} material={wireMat} />
     <BaseRing />
   </group>
 }
 function Torus({ o: _o }: { o: SObj }) {
-  const geom = useMemo(() => new THREE.TorusGeometry(0.85, 0.28, 24, 96), [])
-  const wire = useMemo(() => new THREE.WireframeGeometry(geom), [geom])
+  const g = GEO()
   const fillMat = useMemo(() => holoMaterial('#ffb070', 0.10), [])
   const wireMat = useMemo(() => new THREE.LineBasicMaterial({
     color: '#ffd9a8', transparent: true, opacity: 0.55,
     depthWrite: false, blending: THREE.AdditiveBlending }), [])
   useFrame(({ clock }) => { (fillMat.uniforms.uTime).value = clock.elapsedTime })
   return <group>
-    <mesh geometry={geom} material={fillMat} />
-    <lineSegments geometry={wire} material={wireMat} />
+    <mesh geometry={g.torus} material={fillMat} />
+    <lineSegments geometry={g.torusWire} material={wireMat} />
     <BaseRing />
   </group>
 }
@@ -661,7 +789,7 @@ function Torus({ o: _o }: { o: SObj }) {
 // The card is a fixed-size, screen-anchored panel (no distanceFactor weirdness)
 // that animates open from the dot.
 function Memory({ o }: { o: SObj }) {
-  const dotGeom = useMemo(() => new THREE.SphereGeometry(0.055, 16, 16), [])
+  const dotGeom = GEO().memDot
   const dotMat = useMemo(() => new THREE.MeshBasicMaterial({
     color: '#f0c480', transparent: true, opacity: 0.95,
     depthWrite: false, blending: THREE.AdditiveBlending,
@@ -762,8 +890,8 @@ function ModeAffordances({ o }: { o: SObj }) {
   const leftRef = useRef<THREE.Mesh>(null)
   const rightRef = useRef<THREE.Mesh>(null)
   const groupRef = useRef<THREE.Group>(null)
-  const ringGeom = useMemo(() => new THREE.RingGeometry(1.08, 1.12, 96), [])
-  const anchorGeom = useMemo(() => new THREE.SphereGeometry(0.10, 16, 16), [])
+  const ringGeom = GEO().affordRing
+  const anchorGeom = GEO().anchorDot
   const ringMat = useMemo(() => new THREE.MeshBasicMaterial({
     color: '#ffb070', transparent: true, opacity: 0,
     side: THREE.DoubleSide, depthWrite: false,
@@ -821,13 +949,13 @@ const ZERO_V3 = new THREE.Vector3()
 function HoloHandle({ o }: { o: SObj }) {
   const groupRef = useRef<THREE.Group>(null)
   const ringRef = useRef<THREE.Mesh>(null)
-  const dotGeom = useMemo(() => new THREE.SphereGeometry(0.045, 16, 16), [])
+  const dotGeom = GEO().handleDot
   const dotMat = useMemo(() => new THREE.MeshBasicMaterial({
     color: '#f0f0f2', transparent: true, opacity: 0,
     depthWrite: false, blending: THREE.AdditiveBlending,
   }), [])
   // thin ring, faces the camera each frame (billboard)
-  const ringGeom = useMemo(() => new THREE.RingGeometry(0.16, 0.185, 48), [])
+  const ringGeom = GEO().handleRing
   const ringMat = useMemo(() => new THREE.MeshBasicMaterial({
     color: '#e8e8eb', transparent: true, opacity: 0,
     side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending,
@@ -868,7 +996,7 @@ function HoloHandle({ o }: { o: SObj }) {
 
 // The JARVIS "pedestal" — a soft glowing ring under every spawned hologram.
 function BaseRing() {
-  const geom = useMemo(() => new THREE.RingGeometry(1.05, 1.18, 96), [])
+  const geom = GEO().baseRing
   const mat = useMemo(() => new THREE.MeshBasicMaterial({
     color: '#dfdfe2', transparent: true, opacity: 0.32,
     side: THREE.DoubleSide, depthWrite: false,
@@ -1297,9 +1425,11 @@ export default function SpatialObjects() {
       let bestPt: THREE.Vector3 | null = null
       let bestK = -1
       let bestD = 9999
+      let bestBrain: SObj | null = null
       for (const o of objects) {
         if (o.type !== 'brain' || !o.brainLocal) continue
-        const N = o.brainLocal.length / 3
+        // memory-bearing particles only — ambient dust has no note to pluck
+        const N = Math.min(o.brainLocal.length / 3, MEMORIES?.length ?? 0)
         for (let k = 0; k < N; k++) {
           const lx = o.brainLocal[k*3], ly = o.brainLocal[k*3+1], lz = o.brainLocal[k*3+2]
           const wx = lx * o.scale + o.pos.x
@@ -1307,10 +1437,17 @@ export default function SpatialObjects() {
           const wz = lz * o.scale + o.pos.z
           const dx = wx - aPos.x, dy = wy - aPos.y, dz = wz - aPos.z
           const d = dx*dx + dy*dy + dz*dz
-          if (d < bestD) { bestD = d; bestPt = new THREE.Vector3(wx, wy, wz); bestK = k }
+          if (d < bestD) { bestD = d; bestK = k; bestBrain = o }
         }
       }
-      if (bestPt && bestD < 16) {
+      if (bestBrain && bestK >= 0 && bestD < 16) {
+        bestPt = new THREE.Vector3(
+          bestBrain.brainLocal![bestK*3] * bestBrain.scale + bestBrain.pos.x,
+          bestBrain.brainLocal![bestK*3+1] * bestBrain.scale + bestBrain.pos.y,
+          bestBrain.brainLocal![bestK*3+2] * bestBrain.scale + bestBrain.pos.z,
+        )
+      }
+      if (bestPt) {
         const m2 = makeObj('memory', bestPt)
         const mem = MEMORIES && bestK >= 0 && bestK < MEMORIES.length ? MEMORIES[bestK] : null
         if (mem) { m2.label = mem.label; m2.memId = mem.id }
@@ -1426,7 +1563,48 @@ export default function SpatialObjects() {
 
   return (
     <group>
+      <PrewarmRig />
       {objects.map(o => <ObjectShell key={o.id} o={o} />)}
+    </group>
+  )
+}
+
+// ─── Prewarm ─────────────────────────────────────────────────────────────────
+// Mounts one HIDDEN instance of every object type at boot and asks the
+// renderer to compile all their shader programs (gl.compile walks invisible
+// objects too). Without this, the FIRST spawn of each type pays shader
+// compilation as a visible hitch mid-experience.
+function PrewarmRig() {
+  const { gl, scene, camera } = useThree()
+  const [done, setDone] = useState(false)
+  const warmObjs = useMemo(() => (
+    (['brain', 'globe', 'cube', 'sphere', 'torus'] as SpatialType[]).map(t => {
+      const o = makeObj(t, new THREE.Vector3(0, 0, 0))
+      o.scale = 0.001
+      return o
+    })
+  ), [])
+  useEffect(() => {
+    if (done) return
+    // Next tick: children are mounted into the scene graph → compile all.
+    const t = window.setTimeout(() => {
+      try { gl.compile(scene, camera) } catch { /* never fatal */ }
+      setDone(true)
+    }, 80)
+    return () => window.clearTimeout(t)
+  }, [done, gl, scene, camera])
+  if (done) return null
+  return (
+    <group visible={false}>
+      {warmObjs.map(o => (
+        <group key={o.type}>
+          {o.type === 'brain' && <Brain o={o} />}
+          {o.type === 'globe' && <Globe o={o} />}
+          {o.type === 'cube' && <Cube o={o} />}
+          {o.type === 'sphere' && <Sphere o={o} />}
+          {o.type === 'torus' && <Torus o={o} />}
+        </group>
+      ))}
     </group>
   )
 }

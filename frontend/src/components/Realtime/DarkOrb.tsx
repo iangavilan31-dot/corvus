@@ -808,8 +808,12 @@ export default function DarkOrb({ base = 0.12, cam = false }: { base?: number; c
   env.camOnTarget = cam ? 1 : 0
   return (
     <Canvas
-      gl={{ antialias: true, alpha: true }}
-      dpr={[1, 2]}
+      gl={{
+        antialias: true, alpha: true,
+        powerPreference: 'high-performance',   // request the discrete-GPU path
+        stencil: false,                        // never used — skip the buffer
+      }}
+      dpr={[1, 1.75]}   /* 2× DPR quadruples fill cost for invisible gain here */
       camera={{ position: [0, 0, 8.6], fov: 54, near: 0.1, far: 48 }}
       style={{ width: '100%', height: '100%', background: 'transparent' }}
       onCreated={({ gl, scene }) => {

@@ -188,6 +188,54 @@ class SemanticMemory:
             self._save()
         return changed
 
+    def graph_edges(self, k: int = 3, min_score: float = 0.60) -> list[dict]:
+        """All-pairs top-k semantic edges over every embedded memory, for the
+        brain visualization. Vectorized numpy (1k×768 ≈ instant) and cached to
+        disk keyed by the embedding-set hash, so repeat calls are free."""
+        import numpy as np
+        ids = list(self._emb.keys())
+        n = len(ids)
+        if n < 2:
+            return []
+        set_hash = hashlib.md5(
+            ("|".join(sorted(f"{i}:{self._emb[i]['hash']}" for i in ids)) + f"k{k}s{min_score}").encode()
+        ).hexdigest()
+        cache = self._dir / "graph_edges.json"
+        try:
+            if cache.exists():
+                d = json.loads(cache.read_text("utf-8"))
+                if d.get("hash") == set_hash:
+                    return d.get("edges", [])
+        except Exception:
+            pass
+
+        M = np.asarray([self._emb[i]["vec"] for i in ids], dtype=np.float32)
+        norms = np.linalg.norm(M, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        M /= norms
+        sim = M @ M.T
+        np.fill_diagonal(sim, -1.0)
+        edges: list[dict] = []
+        seen: set[tuple[int, int]] = set()
+        # top-k per row, deduped as undirected pairs
+        top = np.argpartition(-sim, kth=min(k, n - 1), axis=1)[:, :k]
+        for i in range(n):
+            for j in top[i]:
+                j = int(j)
+                s = float(sim[i, j])
+                if s < min_score:
+                    continue
+                key = (i, j) if i < j else (j, i)
+                if key in seen:
+                    continue
+                seen.add(key)
+                edges.append({"a": ids[i], "b": ids[j], "s": round(s, 3)})
+        try:
+            cache.write_text(json.dumps({"hash": set_hash, "edges": edges}), "utf-8")
+        except Exception:
+            pass
+        return edges
+
     def stats(self) -> dict:
         return {"embedded": len(self._emb), "available": self._available, "building": self._building}
 
