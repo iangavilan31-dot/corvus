@@ -505,6 +505,7 @@ function buildBrainGeometry() {
   const eCol: number[] = []
   const ePhase: number[] = []
   const eStr: number[] = []
+  const eCat: number[] = []
   let semantic = false
   if (SEM_EDGES.length && MEM_INDEX.size) {
     semantic = true
@@ -519,6 +520,7 @@ function buildBrainGeometry() {
         eCol.push(c.r, c.g, c.b)
         ePhase.push(phase)
         eStr.push(e.s)
+        eCat.push(ci)
       }
     }
   } else {
@@ -539,6 +541,7 @@ function buildBrainGeometry() {
         eCol.push(0.65, 0.66, 0.68)
         ePhase.push(phase)
         eStr.push(0.6)
+        eCat.push(BRAIN_CAT_CACHE[k])
       }
     }
   }
@@ -547,6 +550,7 @@ function buildBrainGeometry() {
   eg.setAttribute('aCol', new THREE.BufferAttribute(new Float32Array(eCol), 3))
   eg.setAttribute('aPhase', new THREE.BufferAttribute(new Float32Array(ePhase), 1))
   eg.setAttribute('aStr', new THREE.BufferAttribute(new Float32Array(eStr), 1))
+  eg.setAttribute('aCat', new THREE.BufferAttribute(new Float32Array(eCat), 1))
   BRAIN_GEO_CACHE = { rev: DATA_REV, pts: g, edges: eg, semantic }
   return BRAIN_GEO_CACHE
 }
@@ -554,22 +558,26 @@ function buildBrainGeometry() {
 // Edge shader — colored synapses that carry a slow travelling pulse. Stronger
 // semantic links glow brighter; the whole web breathes rather than strobes.
 const EDGE_VERT = /* glsl */`
-  attribute vec3 aCol; attribute float aPhase; attribute float aStr;
-  varying vec3 vCol; varying float vPhase; varying float vStr;
+  attribute vec3 aCol; attribute float aPhase; attribute float aStr; attribute float aCat;
+  varying vec3 vCol; varying float vPhase; varying float vStr; varying float vCat;
   void main(){
-    vCol = aCol; vPhase = aPhase; vStr = aStr;
+    vCol = aCol; vPhase = aPhase; vStr = aStr; vCat = aCat;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
 `
 const EDGE_FRAG = /* glsl */`
   precision highp float;
-  varying vec3 vCol; varying float vPhase; varying float vStr;
+  varying vec3 vCol; varying float vPhase; varying float vStr; varying float vCat;
   uniform float uTime;
+  uniform float uSpot;     // -1 = no spotlight, else category index to isolate
   void main(){
     float pulse = 0.5 + 0.5 * sin(uTime * 1.3 + vPhase * 6.28318);
     float strength = smoothstep(0.55, 0.95, vStr);
     float a = (0.05 + 0.16 * pulse) * (0.45 + strength * 0.9);
-    gl_FragColor = vec4(vCol * (0.55 + pulse * 0.65), a);
+    // Spotlight: edges follow the points — non-matching categories recede.
+    float spotMatch = step(0.5, 1.0 - abs(vCat - uSpot));
+    float spotDim = (uSpot < -0.5) ? 1.0 : mix(0.08, 1.1, spotMatch);
+    gl_FragColor = vec4(vCol * (0.55 + pulse * 0.65), a * spotDim);
   }
 `
 
@@ -633,14 +641,16 @@ function Brain({ o }: { o: SObj }) {
   }), [])
   const emat = useMemo(() => new THREE.ShaderMaterial({
     vertexShader: EDGE_VERT, fragmentShader: EDGE_FRAG,
-    uniforms: { uTime: { value: 0 } },
+    uniforms: { uTime: { value: 0 }, uSpot: { value: -1 } },
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   }), [])
   useFrame(({ clock }) => {
     pmat.uniforms.uTime.value = clock.elapsedTime
     emat.uniforms.uTime.value = clock.elapsedTime
     const spot = getBrainSpotlight()
-    pmat.uniforms.uSpot.value = spot ? CAT_INDEX[spot] : -1
+    const spotIdx = spot ? CAT_INDEX[spot] : -1
+    pmat.uniforms.uSpot.value = spotIdx
+    emat.uniforms.uSpot.value = spotIdx
   })
   return (
     <group ref={groupRef}>
