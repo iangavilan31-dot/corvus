@@ -2405,6 +2405,1064 @@ async def _proactive_observation_loop():
 
 # ── WebSocket handler ─────────────────────────────────────────────────────────
 
+# Message types whose handlers can run for seconds or minutes (LLM calls,
+# browser automation, vision analysis). These run as background tasks so the
+# receive loop keeps draining messages — otherwise a typed command waiting on
+# authority confirmation would starve the very `action_confirm` message that
+# approves it, and control messages (wake/sleep/boost) would stall behind a
+# long LLM stream.
+_LONG_RUNNING_TYPES = {
+    "user_input", "trigger_analysis", "read_screen", "code_request",
+    "browser_execute", "scan_document", "study_ask",
+    "music_theory_ask", "music_theory_image", "music_theory_exercise",
+    "music_theory_ear_training", "style_humanize", "style_generate",
+    "style_ingest_doc", "second_brain_search", "cortex_think",
+    "targeting_code_request", "video_capture", "design_ingest_vision_board",
+    "design_apply_intent", "design_critique_request", "design_explain",
+}
+
+
+async def _dispatch_message(ws: WebSocket, msg_type: str, data: dict):
+    if msg_type == "user_input":
+        text = data.get("text", "").strip()
+        if not text:
+            return
+        mem_context = await memory.build_memory_context(text)
+        augmented = f"{text}\n\n{mem_context}" if mem_context else text
+        await _stream_response(text, augmented)
+        await _log_activity("conversation", f"You: {text[:80]}")
+
+    elif msg_type == "trigger_analysis":
+        await manager.send_status("analyzing", "Scanning environment...")
+        result = await vision.analyze_now()
+        if result:
+            await _handle_vision_analysis(result)
+
+    elif msg_type == "read_screen":
+        monitor = data.get("monitor", 0)
+        await _handle_screen_read(monitor)
+
+    elif msg_type == "cloud_boost_approve":
+        await boost.approve()
+
+    elif msg_type == "cloud_boost_deny":
+        await boost.deny()
+        await _log_activity("system", "Cloud boost denied by user")
+
+    elif msg_type == "cloud_boost_revoke":
+        boost.force_revoke()
+        await _log_activity("system", "Cloud boost manually revoked")
+
+    elif msg_type == "set_workspace":
+        path = data.get("path", "")
+        try:
+            file_ops.set_workspace(path)
+            design_intelligence.set_workspace(path)
+            second_brain.set_workspace(path)
+            files = file_ops.list_files()
+            proj = file_ops.detect_project_type()
+            await manager.broadcast({
+                "type": "workspace",
+                "data": {
+                    "path": path,
+                    "project_type": proj,
+                    "file_count": len(files),
+                    "files": files[:50],
+                },
+            })
+            await _log_activity("system", f"Workspace set: {path} ({proj}, {len(files)} files)")
+        except Exception as e:
+            await manager.broadcast({
+                "type": "activity",
+                "data": {
+                    "id": str(uuid.uuid4()),
+                    "timestamp": datetime.now().isoformat(),
+                    "type": "system",
+                    "content": f"Workspace error: {str(e)}",
+                },
+            })
+
+    elif msg_type == "code_request":
+        # Explicit coding request from UI
+        intent_text = data.get("intent", "")
+        if intent_text:
+            element = pointer.last_element
+            await manager.send_status("processing", "Coding...")
+            result = await coder.edit(intent_text, element)
+            await manager.broadcast({"type": "code_change", "data": result})
+            reply = result.get("summary", "Done.")
+            await _send_response(intent_text, reply)
+
+    elif msg_type == "identify_element":
+        # Manual trigger: identify what user is pointing at
+        frame = vision.get_current_frame()
+        if frame and pointer.finger_position:
+            await _identify_pointed_element()
+        else:
+            await manager.broadcast({
+                "type": "activity",
+                "data": {
+                    "id": str(uuid.uuid4()),
+                    "timestamp": datetime.now().isoformat(),
+                    "type": "system",
+                    "content": "No pointing gesture detected — hold index finger toward screen",
+                },
+            })
+
+    elif msg_type == "memory_search":
+        query = data.get("query", "")
+        if query:
+            results = await memory.search(query, n=5)
+            await manager.broadcast({
+                "type": "memory_result",
+                "data": {"query": query, "results": results},
+            })
+
+    elif msg_type == "wake":
+        voice_in.wake()
+        await _handle_wake()
+
+    elif msg_type == "sleep":
+        voice_in.sleep()
+        await _handle_sleep()
+
+    # ── Terminal ──────────────────────────────────────────────────────
+    elif msg_type == "terminal_run":
+        cmd = data.get("command", "").strip()
+        confirmed = data.get("confirmed", False)
+        if cmd:
+            result = await terminal.run(cmd, confirmed=confirmed)
+            await manager.broadcast({
+                "type": "terminal_result",
+                "data": {
+                    "command": result.command,
+                    "stdout": result.stdout,
+                    "stderr": result.stderr,
+                    "returncode": result.returncode,
+                    "duration": result.duration,
+                    "success": result.success,
+                    "requires_confirm": result.requires_confirm,
+                    "working_dir": result.working_dir,
+                },
+            })
+            if result.success:
+                await _log_activity("system", f"Terminal: {cmd[:60]} — exit {result.returncode}")
+            temporal_memory.record_terminal(cmd, result.success)
+            friction.record_command_retry(cmd)
+            bg_agents.add_changelog_entry(f"Terminal: {cmd[:60]}")
+            second_brain.feed_terminal(cmd, result.stdout[:200] if result.success else result.stderr[:100])
+            productivity.record_command()
+            # Feed terminal commands into STDP cortex + Cognitive OS
+            try:
+                asyncio.create_task(asyncio.to_thread(neural_cortex.observe, cmd, "terminal"))
+                from core.cognitive_os import cognitive_os
+                cognitive_os.record_terminal_command(cmd)
+                if not result.success:
+                    cognitive_os.record_error(result.stderr[:100])
+            except Exception:
+                pass
+            try:
+                from core.intent_buffer import intent_buffer
+                intent_buffer.push_terminal(cmd, result.stdout[:150] if result.success else result.stderr[:100])
+            except Exception:
+                pass
+            if workflow_recorder.is_recording:
+                workflow_recorder.record_terminal(cmd, result.success)
+            # Feed git commits to temporal memory
+            if cmd.startswith('git commit'):
+                temporal_memory.record('git_commit', cmd[:100])
+
+    elif msg_type == "terminal_cancel":
+        terminal.cancel_pending()
+
+    # ── Browser Pilot ─────────────────────────────────────────────────
+    elif msg_type == "browser_execute":
+        intent = data.get("intent", "").strip()
+        if intent:
+            await manager.send_status("processing", "Browser pilot...")
+            result = await browser_pilot.execute(intent)
+            await manager.broadcast({
+                "type": "browser_action",
+                "data": {
+                    "intent": result.intent,
+                    "action_taken": result.action_taken,
+                    "url": result.url,
+                    "screenshot_b64": result.screenshot_b64,
+                    "success": result.success,
+                    "error": result.error,
+                },
+            })
+            await _log_activity("system", f"Browser: {result.action_taken}")
+            if workflow_recorder.is_recording:
+                workflow_recorder.record_browser(intent)
+            await manager.send_status("idle")
+
+    elif msg_type == "browser_close":
+        await browser_pilot.stop()
+        await _log_activity("system", "Browser pilot closed")
+
+    # ── Document Scanner ──────────────────────────────────────────────
+    elif msg_type == "scan_document":
+        frame = vision.get_current_frame()
+        if frame:
+            import base64
+            import numpy as np
+            import cv2
+            raw = base64.b64decode(frame)
+            nparr = np.frombuffer(raw, np.uint8)
+            bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+            if bgr is not None:
+                await manager.send_status("analyzing", "Scanning document...")
+                result = await scanner.scan_frame(bgr)
+                await manager.broadcast({
+                    "type": "scan_result",
+                    "data": {
+                        "warped_image_b64": result.warped_image_b64,
+                        "extracted_text": result.extracted_text,
+                        "summary": result.summary,
+                        "obsidian_path": result.obsidian_path,
+                        "success": result.success,
+                        "error": result.error,
+                    },
+                })
+                if result.success:
+                    await _log_activity("analysis", f"Document scanned: {result.summary[:80]}")
+                    # Feed scan into study mode for packet detection
+                    study_info = await physical_study.process_scan(result.extracted_text, result.summary)
+                    if study_info:
+                        await manager.broadcast({"type": "study_scan_assist", "data": study_info})
+                    # If music theory content detected, route to music engine
+                    text_lower = (result.extracted_text + result.summary).lower()
+                    if any(w in text_lower for w in ['chord', 'scale', 'interval', 'roman numeral', 'staff', 'treble', 'bass clef', 'key signature']):
+                        theory_hint = await music_theory.analyze_from_image(
+                            result.warped_image_b64 or frame,
+                            "What music theory concepts are on this worksheet? Give brief hints."
+                        )
+                        if theory_hint:
+                            await manager.broadcast({
+                                "type": "music_theory_result",
+                                "data": {"question": "Worksheet analysis", "answer": theory_hint},
+                            })
+                await manager.send_status("idle")
+        else:
+            await _log_activity("system", "No camera frame available for document scan")
+
+    # ── Meeting Assistant ─────────────────────────────────────────────
+    elif msg_type == "meeting_start":
+        title = data.get("title", "")
+        ok = await meeting.start(title)
+        if ok:
+            await manager.broadcast({
+                "type": "meeting_state",
+                "data": {
+                    "active": True,
+                    "title": meeting.state.title,
+                    "obsidian_path": meeting.state.obsidian_path,
+                },
+            })
+            await _log_activity("system", f"Meeting started: {meeting.state.title}")
+            reply = f"Meeting recording started, sir. I'll transcribe and summarise every two minutes."
+            await _send_response("meeting start", reply)
+        else:
+            await _log_activity("system", "Meeting assistant unavailable — sounddevice/whisper not installed")
+
+    elif msg_type == "meeting_stop":
+        note_path = await meeting.stop()
+        await manager.broadcast({
+            "type": "meeting_state",
+            "data": {"active": False, "obsidian_path": note_path},
+        })
+        await _log_activity("system", "Meeting ended — notes saved")
+        reply = f"Meeting ended. Notes saved to Obsidian, sir."
+        await _send_response("meeting stop", reply)
+
+    # ── Writing Style ─────────────────────────────────────────────────
+    elif msg_type == "style_ingest_text":
+        text = data.get("text", "")
+        if text:
+            words = await style_engine.ingest_text(text, 'manual')
+            await manager.broadcast({
+                "type": "style_update",
+                "data": {
+                    "sample_count": style_engine.profile.sample_count,
+                    "status": style_engine.status_summary(),
+                },
+            })
+            await _log_activity("system", f"Style: ingested {words} words")
+
+    elif msg_type == "style_ingest_doc":
+        url = data.get("url", "")
+        if url:
+            await manager.send_status("analyzing", "Fetching document...")
+            result = await style_engine.ingest_google_doc(url)
+            await manager.broadcast({
+                "type": "style_update",
+                "data": {
+                    "sample_count": style_engine.profile.sample_count,
+                    "status": result,
+                },
+            })
+            await _log_activity("system", f"Style: {result[:80]}")
+            await manager.send_status("idle")
+
+    elif msg_type == "style_humanize":
+        text = data.get("text", "")
+        context = data.get("context", "")
+        if text:
+            await manager.send_status("processing", "Rewriting...")
+            rewritten = await style_engine.humanize(text, context)
+            analysis = await style_engine.analyze_detectability(rewritten)
+            await manager.broadcast({
+                "type": "style_result",
+                "data": {
+                    "original": text,
+                    "rewritten": rewritten,
+                    "analysis": analysis,
+                },
+            })
+            await manager.send_status("idle")
+
+    elif msg_type == "style_generate":
+        topic = data.get("topic", "")
+        length = data.get("length", "medium")
+        if topic:
+            await manager.send_status("processing", "Writing...")
+            generated = await style_engine.generate_in_style(topic, length)
+            analysis = await style_engine.analyze_detectability(generated)
+            await manager.broadcast({
+                "type": "style_result",
+                "data": {
+                    "original": f"[Generated on: {topic}]",
+                    "rewritten": generated,
+                    "analysis": analysis,
+                },
+            })
+            await manager.send_status("idle")
+
+    elif msg_type == "style_status":
+        await manager.broadcast({
+            "type": "style_update",
+            "data": {
+                "sample_count": style_engine.profile.sample_count,
+                "status": style_engine.status_summary(),
+            },
+        })
+
+    elif msg_type == "design_memory_add_rule":
+        rule = data.get("rule", "")
+        if rule:
+            design_memory.add_explicit_rule(rule)
+            design_intelligence.add_explicit_rule(rule)
+            await _log_activity("system", f"Design rule added: {rule[:80]}")
+
+    elif msg_type == "design_memory_status":
+        stats = design_memory.get_stats()
+        await manager.broadcast({
+            "type": "design_memory_stats",
+            "data": stats,
+        })
+
+    # ── Design Intelligence ────────────────────────────────────────────
+    elif msg_type == "design_profile_set":
+        profile_id = data.get("profile", "")
+        if profile_id:
+            msg_out = design_intelligence.set_profile(profile_id)
+            await _log_activity("system", msg_out)
+            await manager.broadcast({
+                "type": "design_intelligence_stats",
+                "data": design_intelligence.get_stats(),
+            })
+
+    elif msg_type == "design_ingest_vision_board":
+        url = data.get("url", "")
+        description = data.get("description", "")
+        frame = data.get("frame_b64", "") or vision.get_current_frame()
+        if frame:
+            await manager.send_status("analyzing", "Ingesting vision board...")
+            result = await design_intelligence.ingest_vision_board(frame, description)
+            await manager.broadcast({
+                "type": "design_intelligence_result",
+                "data": {"source": "vision_board", "result": result},
+            })
+            await _log_activity("system", f"Vision board ingested: {result[:80]}")
+            await manager.send_status("idle")
+        elif url:
+            await manager.send_status("analyzing", "Reading vision board URL...")
+            result = await design_intelligence.ingest_url(url)
+            await manager.broadcast({
+                "type": "design_intelligence_result",
+                "data": {"source": "url", "result": result},
+            })
+            await _log_activity("system", f"URL ingested: {result[:80]}")
+            await manager.send_status("idle")
+
+    elif msg_type == "design_apply_intent":
+        intent = data.get("intent", "")
+        if intent:
+            params = design_intelligence.apply_intent(intent)
+            await manager.broadcast({
+                "type": "design_intelligence_result",
+                "data": {"source": "intent", "intent": intent, "parameters": params},
+            })
+            await _log_activity("system", f"Design intent applied: {intent}")
+
+    elif msg_type == "design_critique_request":
+        frame = vision.get_current_frame()
+        context = data.get("context", "")
+        if frame:
+            await manager.send_status("analyzing", "Critiquing design...")
+            critique = await design_intelligence.critique_from_image(frame, context)
+            await manager.broadcast({
+                "type": "design_intelligence_result",
+                "data": {"source": "critique", "result": critique},
+            })
+            await manager.send_status("idle")
+
+    elif msg_type == "design_explain":
+        await manager.send_status("processing", "Building explanation...")
+        explanation = design_intelligence.explain_last_choices()
+        await manager.broadcast({
+            "type": "design_intelligence_result",
+            "data": {"source": "explanation", "result": explanation},
+        })
+        await manager.send_status("idle")
+
+    elif msg_type == "design_intelligence_status":
+        await manager.broadcast({
+            "type": "design_intelligence_stats",
+            "data": design_intelligence.get_stats(),
+        })
+
+    # ── Authority confirmation ─────────────────────────────────────────
+    elif msg_type == "action_confirm":
+        result = await authority.confirm()
+        if result:
+            await _send_response("[CORVUS]", result.output or result.description)
+            await manager.broadcast({"type": "action_result", "data": result.to_dict()})
+            if result.data.get('screenshot'):
+                await manager.broadcast({
+                    "type": "browser_action",
+                    "data": {"screenshot_b64": result.data['screenshot'], "success": True},
+                })
+
+    elif msg_type == "action_cancel":
+        authority.cancel()
+        await _send_response("[CORVUS]", "Action cancelled, sir.")
+        await manager.broadcast({"type": "action_cancelled", "data": {}})
+
+    # ── Gesture Learner ────────────────────────────────────────────────
+    elif msg_type == "gesture_train_start":
+        command = data.get("command", "")
+        name = data.get("name", "")
+        if command:
+            reply = await gesture_learner.start_training(command, name)
+            await _send_response("[CORVUS]", reply)
+            await manager.broadcast({
+                "type": "gesture_training_state",
+                "data": {"phase": "countdown", "command": command},
+            })
+
+    elif msg_type == "gesture_train_cancel":
+        gesture_learner.cancel_training()
+        await _log_activity("system", "Gesture training cancelled")
+        await manager.broadcast({"type": "gesture_training_state", "data": {"phase": "cancelled"}})
+
+    elif msg_type == "gesture_delete":
+        command = data.get("command", "")
+        if command and gesture_learner.delete_gesture(command):
+            await _log_activity("system", f"Gesture deleted: {command}")
+
+    elif msg_type == "gesture_status":
+        await manager.broadcast({
+            "type": "gesture_status",
+            "data": gesture_learner.get_status(),
+        })
+
+    # ── Physical Study Mode ────────────────────────────────────────────
+    elif msg_type == "study_set_packet":
+        name = data.get("name", "")
+        subject = data.get("subject", "")
+        if name:
+            packet = physical_study.manually_set_packet(name, subject)
+            music_theory.record_packet(name)
+            await manager.broadcast({
+                "type": "study_packet",
+                "data": packet.to_dict(),
+            })
+            await _log_activity("system", f"Study packet: {name} ({packet.subject})")
+
+    elif msg_type == "study_update_completion":
+        pct = data.get("percent", 0)
+        physical_study.update_packet_completion(pct)
+
+    elif msg_type == "study_ask":
+        question = data.get("question", "")
+        if question:
+            await manager.send_status("processing", "Looking that up...")
+            # Route to music theory engine if music-related
+            q_lower = question.lower()
+            if any(w in q_lower for w in ['chord', 'scale', 'interval', 'note', 'key', 'rhythm', 'cadence', 'music', 'theory']):
+                answer = await music_theory.analyze(question)
+            else:
+                answer = await physical_study.provide_study_help(question)
+            await _send_response("[CORVUS Study]", answer)
+            await manager.send_status("idle")
+
+    elif msg_type == "study_status":
+        await manager.broadcast({
+            "type": "study_status",
+            "data": physical_study.get_status(),
+        })
+
+    # ── Music Theory ───────────────────────────────────────────────────
+    elif msg_type == "music_theory_ask":
+        question = data.get("question", "")
+        context = data.get("context", "")
+        level = data.get("level", "")
+        if question:
+            await manager.send_status("processing", "Analyzing...")
+            answer = await music_theory.analyze(question, context, level)
+            await manager.broadcast({
+                "type": "music_theory_result",
+                "data": {"question": question, "answer": answer},
+            })
+            await _send_response("[Music Theory]", answer)
+            await manager.send_status("idle")
+
+    elif msg_type == "music_theory_image":
+        question = data.get("question", "")
+        frame = vision.get_current_frame()
+        if frame:
+            await manager.send_status("analyzing", "Reading sheet music...")
+            answer = await music_theory.analyze_from_image(frame, question)
+            await manager.broadcast({
+                "type": "music_theory_result",
+                "data": {"question": question or "Sheet music analysis", "answer": answer},
+            })
+            await _send_response("[Music Theory]", answer)
+            await manager.send_status("idle")
+        else:
+            await _log_activity("system", "No camera frame for sheet music analysis")
+
+    elif msg_type == "music_theory_exercise":
+        concept = data.get("concept", "")
+        if concept:
+            await manager.send_status("processing", "Generating exercise...")
+            exercise = await music_theory.generate_exercise(concept)
+            await manager.broadcast({
+                "type": "music_theory_result",
+                "data": {"question": f"Exercise: {concept}", "answer": exercise},
+            })
+            await manager.send_status("idle")
+        else:
+            # Generate for weakest concepts
+            await manager.send_status("processing", "Generating targeted practice...")
+            exercise = await music_theory.generate_targeted_exercises()
+            await manager.broadcast({
+                "type": "music_theory_result",
+                "data": {"question": "Targeted practice", "answer": exercise},
+            })
+            await manager.send_status("idle")
+
+    elif msg_type == "music_theory_check_answer":
+        question = data.get("question", "")
+        answer = data.get("answer", "")
+        concept = data.get("concept", "")
+        if question and answer:
+            result = await music_theory.check_answer(question, answer, concept)
+            await manager.broadcast({
+                "type": "music_theory_check_result",
+                "data": result,
+            })
+
+    elif msg_type == "music_theory_set_level":
+        level = data.get("level", "")
+        if level:
+            msg = music_theory.set_level(level)
+            await _log_activity("system", msg)
+            await manager.broadcast({
+                "type": "music_theory_status",
+                "data": music_theory.get_status(),
+            })
+
+    elif msg_type == "music_theory_status":
+        await manager.broadcast({
+            "type": "music_theory_status",
+            "data": music_theory.get_status(),
+        })
+
+    elif msg_type == "music_theory_ear_training":
+        drill_type = data.get("type", "intervals")
+        count = data.get("count", 5)
+        await manager.send_status("processing", "Generating drill...")
+        drill = await music_theory.ear_training_drill(drill_type, count)
+        await manager.broadcast({
+            "type": "music_theory_result",
+            "data": {"question": f"Ear training: {drill_type}", "answer": drill},
+        })
+        await manager.send_status("idle")
+
+    # ── Second Brain Search ────────────────────────────────────────────
+    elif msg_type == "second_brain_search":
+        query = data.get("query", "")
+        if query:
+            await manager.send_status("processing", f"Searching: {query[:30]}...")
+            result = await second_brain.search_with_synthesis(query)
+            await manager.broadcast({
+                "type": "second_brain_result",
+                "data": {"query": query, **result},
+            })
+            await manager.send_status("idle")
+
+    elif msg_type == "second_brain_status":
+        await manager.broadcast({
+            "type": "second_brain_status",
+            "data": second_brain.get_status(),
+        })
+
+    # ── Workflow Recorder ──────────────────────────────────────────────
+    elif msg_type == "workflow_start":
+        reply = workflow_recorder.start_recording()
+        await manager.broadcast({"type": "workflow_state", "data": {"recording": True, "steps": 0}})
+        await _send_response("[CORVUS]", reply)
+
+    elif msg_type == "workflow_save":
+        name = data.get("name", "unnamed")
+        description = data.get("description", "")
+        reply = workflow_recorder.save_workflow(name, description)
+        await manager.broadcast({
+            "type": "workflow_state",
+            "data": {"recording": False, "steps": 0, "saved": name},
+        })
+        await _send_response("[CORVUS]", reply)
+
+    elif msg_type == "workflow_cancel":
+        reply = workflow_recorder.cancel_recording()
+        await manager.broadcast({"type": "workflow_state", "data": {"recording": False}})
+
+    elif msg_type == "workflow_replay":
+        name = data.get("name", "")
+        if name:
+            asyncio.create_task(_replay_workflow(name))
+
+    elif msg_type == "workflow_list":
+        await manager.broadcast({
+            "type": "workflow_list",
+            "data": {"workflows": workflow_recorder.list_workflows()},
+        })
+
+    elif msg_type == "workflow_delete":
+        name = data.get("name", "")
+        if name:
+            workflow_recorder.delete_workflow(name)
+            await manager.broadcast({
+                "type": "workflow_list",
+                "data": {"workflows": workflow_recorder.list_workflows()},
+            })
+
+    # ── Productivity Analytics ─────────────────────────────────────────
+    elif msg_type == "productivity_today":
+        await manager.broadcast({
+            "type": "productivity_summary",
+            "data": productivity.get_today_summary(),
+        })
+
+    elif msg_type == "productivity_week":
+        await manager.broadcast({
+            "type": "productivity_week",
+            "data": productivity.get_week_summary(),
+        })
+
+    elif msg_type == "productivity_report":
+        asyncio.create_task(_generate_productivity_report())
+
+    # ── Video Intelligence ─────────────────────────────────────────────
+    elif msg_type == "video_capture":
+        url = data.get("url", "")
+        title = data.get("title", "")
+        if url:
+            await manager.send_status("analyzing", "Capturing video notes...")
+            note = await video_intel.capture_video(url.split('v=')[-1][:11], title, url)
+            if note:
+                await manager.broadcast({
+                    "type": "video_note_ready",
+                    "data": {
+                        "video_id": note.video_id,
+                        "title": note.title,
+                        "summary": note.summary,
+                        "key_concepts": note.key_concepts,
+                        "obsidian_path": note.obsidian_path,
+                    },
+                })
+            await manager.send_status("idle")
+
+    # ── Clipboard ─────────────────────────────────────────────────────
+    elif msg_type == "clipboard_status":
+        await manager.broadcast({
+            "type": "clipboard_status",
+            "data": {"available": clipboard_monitor.available},
+        })
+
+    elif msg_type == "clipboard_push":
+        content = data.get("content", "")
+        if content:
+            try:
+                from core.intent_buffer import intent_buffer
+                intent_buffer.push_clipboard(content)
+            except Exception:
+                pass
+
+    elif msg_type == "tab_push":
+        title = data.get("title", "")
+        if title:
+            try:
+                from core.intent_buffer import intent_buffer
+                intent_buffer.push_tab(title)
+            except Exception:
+                pass
+
+    elif msg_type == "intent_context":
+        try:
+            from core.intent_buffer import intent_buffer
+            await manager.broadcast({
+                "type": "intent_context",
+                "data": {
+                    "context": intent_buffer.build_context(),
+                    "task": intent_buffer.get_active_task(),
+                    "last_cmd": intent_buffer.get_last_terminal_cmd(),
+                    "last_voice": intent_buffer.get_last_voice(),
+                },
+            })
+        except Exception:
+            pass
+
+    elif msg_type == "air_mouse_sensitivity":
+        try:
+            from core.air_mouse import air_mouse
+            air_mouse.set_sensitivity(
+                smoothing=data.get("smoothing"),
+                dwell_ms=data.get("dwellMs"),
+                dead_zone=data.get("deadZone"),
+                velocity_cap=data.get("velocityCap"),
+            )
+            await manager.broadcast({"type": "air_mouse_sensitivity_applied", "data": data})
+        except Exception as e:
+            print(f"[AirMouse] Sensitivity update error: {e}")
+
+    # ── Voice Fingerprint ──────────────────────────────────────────────
+    elif msg_type == "voice_fingerprint_status":
+        try:
+            from core.voice_fingerprint import voice_fingerprint
+            await manager.broadcast({
+                "type": "voice_fingerprint_status",
+                "data": voice_fingerprint.get_status(),
+            })
+        except Exception as e:
+            print(f"[VoiceFingerprint] Status error: {e}")
+
+    elif msg_type == "voice_fingerprint_enroll":
+        # audio_b64: base64-encoded raw PCM bytes (16kHz, 16-bit, mono)
+        import base64
+        raw = data.get("audio_b64", "")
+        if raw:
+            try:
+                from core.voice_fingerprint import voice_fingerprint
+                pcm = base64.b64decode(raw)
+                ok = await voice_fingerprint.enroll(pcm)
+                await manager.broadcast({
+                    "type": "voice_fingerprint_enrolled",
+                    "data": {"ok": ok, **voice_fingerprint.get_status()},
+                })
+            except Exception as e:
+                print(f"[VoiceFingerprint] Enroll error: {e}")
+                await manager.broadcast({
+                    "type": "voice_fingerprint_enrolled",
+                    "data": {"ok": False, "error": str(e)},
+                })
+
+    elif msg_type == "voice_fingerprint_clear":
+        try:
+            from core.voice_fingerprint import voice_fingerprint
+            voice_fingerprint.clear()
+            await manager.broadcast({
+                "type": "voice_fingerprint_status",
+                "data": voice_fingerprint.get_status(),
+            })
+        except Exception as e:
+            print(f"[VoiceFingerprint] Clear error: {e}")
+
+    elif msg_type == "voice_fingerprint_threshold":
+        t = data.get("threshold")
+        if t is not None:
+            try:
+                from core.voice_fingerprint import voice_fingerprint
+                voice_fingerprint.set_threshold(float(t))
+                await manager.broadcast({
+                    "type": "voice_fingerprint_status",
+                    "data": voice_fingerprint.get_status(),
+                })
+            except Exception as e:
+                print(f"[VoiceFingerprint] Threshold error: {e}")
+
+    elif msg_type == "watchdog_status_request":
+        try:
+            from core.watchdog import watchdog
+            await manager.broadcast({
+                "type": "watchdog_status",
+                "data": watchdog.get_status(),
+            })
+        except Exception:
+            pass
+
+    # ── STDP Neural Cortex ─────────────────────────────────────────────
+    elif msg_type == "cortex_think":
+        query = data.get("query", "")
+        if query:
+            asyncio.create_task(asyncio.to_thread(neural_cortex.observe, query, "query"))
+            result = await asyncio.to_thread(neural_cortex.think, query)
+            nodes = await asyncio.to_thread(neural_cortex.get_neural_nodes_for_ui, 60)
+            await manager.broadcast({
+                "type": "cortex_thought",
+                "data": {
+                    "query": query,
+                    "associations": result["associations"],
+                    "assemblies": result["assemblies"],
+                    "active_labels": result["active_labels"],
+                    "confidence": result["confidence"],
+                    "seed_concepts": result["seed_concepts"],
+                },
+            })
+            await manager.broadcast({"type": "neural_update", "data": {"nodes": nodes}})
+
+    elif msg_type == "cortex_stats":
+        await manager.broadcast({
+            "type": "cortex_stats",
+            "data": neural_cortex.get_stats(),
+        })
+
+    elif msg_type == "cortex_observe":
+        text = data.get("text", "")
+        etype = data.get("event_type", "manual")
+        if text:
+            neural_cortex.observe(text, event_type=etype)
+            await manager.broadcast({
+                "type": "cortex_stats",
+                "data": neural_cortex.get_stats(),
+            })
+
+    elif msg_type == "cortex_save":
+        spiking_net.save()
+        await manager.broadcast({
+            "type": "activity",
+            "data": {
+                "id": str(uuid.uuid4()),
+                "timestamp": datetime.now().isoformat(),
+                "type": "system",
+                "content": f"Neural network saved — {len(spiking_net.neurons)} neurons, {len(spiking_net.synapses)} synapses",
+            },
+        })
+
+    # ── Targeting Overlay ──────────────────────────────────────────────
+    elif msg_type == "screen_region_capture":
+        monitor_idx = data.get("monitor", 0)
+        x_pct = float(data.get("x_pct", 0.0))
+        y_pct = float(data.get("y_pct", 0.0))
+        w_pct = float(data.get("w_pct", 0.3))
+        h_pct = float(data.get("h_pct", 0.25))
+        await _capture_screen_region(ws, monitor_idx, x_pct, y_pct, w_pct, h_pct)
+
+    elif msg_type == "targeting_code_request":
+        intent_text = data.get("intent", "")
+        element_ctx = data.get("element_context", "")
+        if intent_text:
+            full_intent = f"{intent_text}\n\nContext: {element_ctx}" if element_ctx else intent_text
+            await manager.send_status("processing", "Applying fix...")
+            result = await coder.edit(full_intent, None)
+            await manager.broadcast({"type": "code_change", "data": result})
+            await _send_response(intent_text, result.get("summary", "Done."))
+            await manager.send_status("idle")
+
+    # ── Cognitive OS ───────────────────────────────────────────────────
+    elif msg_type == "hand_tracking_toggle":
+        enabled = data.get("enabled", not vision.hand_tracking_hud)
+        vision.hand_tracking_hud = bool(enabled)
+        await manager.broadcast({"type": "hand_tracking_hud", "data": {"enabled": vision.hand_tracking_hud}})
+
+    # ── Air Mouse ──────────────────────────────────────────────────────
+    elif msg_type == "air_mouse_enable":
+        from core.air_mouse import air_mouse
+        air_mouse.enable(bool(data.get("enabled", True)))
+        await manager.broadcast({"type": "air_mouse_state", "data": air_mouse._state_dict()})
+
+    elif msg_type == "air_mouse_monitor":
+        from core.air_mouse import air_mouse
+        air_mouse.set_active_monitor(int(data.get("index", 0)))
+        await manager.broadcast({"type": "air_mouse_state", "data": air_mouse._state_dict()})
+
+    elif msg_type == "air_mouse_calibrate_start":
+        from core.air_mouse import air_mouse
+        monitor_idx = int(data.get("monitor", 0))
+        air_mouse.start_calibration(monitor_idx)
+        await manager.broadcast({"type": "air_mouse_state", "data": air_mouse._state_dict()})
+        await _send_response("[CORVUS]", f"Calibration started for monitor {monitor_idx}. Point at the top-left corner and pinch, sir.")
+
+    elif msg_type == "air_mouse_cancel":
+        from core.air_mouse import air_mouse
+        air_mouse.cancel()
+        await manager.broadcast({"type": "air_mouse_state", "data": air_mouse._state_dict()})
+
+    elif msg_type == "air_mouse_monitors":
+        from core.air_mouse import air_mouse
+        await ws.send_json({"type": "air_mouse_monitors", "data": {"monitors": air_mouse.get_monitor_info()}})
+
+    elif msg_type == "cognitive_dashboard":
+        from core.cognitive_os import cognitive_os
+        dashboard = await asyncio.to_thread(cognitive_os.get_dashboard)
+        await ws.send_json({"type": "cognitive_dashboard", "data": dashboard})
+
+    elif msg_type == "goal_add":
+        from core.cognitive_os import goal_tracker
+        title = data.get("title", "")
+        if title:
+            gid = await asyncio.to_thread(
+                goal_tracker.add_goal,
+                title,
+                data.get("description", ""),
+                data.get("category", "general"),
+                data.get("target_date", ""),
+                data.get("milestones", []),
+            )
+            goals = await asyncio.to_thread(goal_tracker.list_goals)
+            await ws.send_json({"type": "goals_update", "data": {"goals": goals, "added_id": gid}})
+
+    elif msg_type == "goal_list":
+        from core.cognitive_os import goal_tracker
+        goals = await asyncio.to_thread(goal_tracker.list_goals, data.get("status", "active"))
+        await ws.send_json({"type": "goals_update", "data": {"goals": goals}})
+
+    elif msg_type == "goal_progress":
+        from core.cognitive_os import goal_tracker
+        gid = data.get("id")
+        progress = data.get("progress", 0.0)
+        if gid is not None:
+            await asyncio.to_thread(goal_tracker.update_progress, int(gid), float(progress))
+            goals = await asyncio.to_thread(goal_tracker.list_goals)
+            await ws.send_json({"type": "goals_update", "data": {"goals": goals}})
+
+    elif msg_type == "goal_milestone":
+        from core.cognitive_os import goal_tracker
+        gid = data.get("id")
+        idx = data.get("milestone_index", 0)
+        if gid is not None:
+            await asyncio.to_thread(goal_tracker.complete_milestone, int(gid), int(idx))
+            goals = await asyncio.to_thread(goal_tracker.list_goals)
+            await ws.send_json({"type": "goals_update", "data": {"goals": goals}})
+
+    elif msg_type == "shadow_sessions":
+        from core.cognitive_os import shadow_workspace
+        sessions = await asyncio.to_thread(shadow_workspace.get_interrupted_sessions, 24)
+        await ws.send_json({"type": "shadow_sessions", "data": {"sessions": sessions}})
+
+    elif msg_type == "shadow_resume":
+        from core.cognitive_os import shadow_workspace
+        sid = data.get("session_id", "")
+        ctx = await asyncio.to_thread(shadow_workspace.resume_session, sid)
+        if ctx:
+            summary = ctx.get("summary", ctx.get("task", "previous session"))
+            await _send_response("[CORVUS Shadow]", f"Resuming: {summary}")
+        await ws.send_json({"type": "shadow_resumed", "data": {"session_id": sid, "context": ctx}})
+
+    elif msg_type == "procrastination_status":
+        from core.cognitive_os import procrastination_guard
+        status = await asyncio.to_thread(procrastination_guard.get_status)
+        await ws.send_json({"type": "procrastination_status", "data": status})
+
+    elif msg_type == "intent_stack":
+        from core.cognitive_os import intent_recovery
+        stack = intent_recovery.get_stack()
+        focus = intent_recovery.get_current_focus()
+        await ws.send_json({"type": "intent_stack", "data": {"stack": stack, "current_focus": focus}})
+
+    elif msg_type == "knowledge_status":
+        from core.cognitive_os import knowledge_tracker
+        summary = await asyncio.to_thread(knowledge_tracker.get_expertise_summary)
+        due = await asyncio.to_thread(knowledge_tracker.get_due_for_review, 5)
+        await ws.send_json({"type": "knowledge_status", "data": {"summary": summary, "due": due}})
+
+    elif msg_type == "session_snapshot":
+        from core.cognitive_os import session_recovery
+        snap = session_recovery.build_snapshot(
+            brain.conversation_history,
+            data.get("active_files", []),
+            data.get("task", ""),
+        )
+        await asyncio.to_thread(session_recovery.snapshot, snap)
+        await ws.send_json({"type": "session_snapped", "data": {"ok": True}})
+
+    elif msg_type == "session_restore":
+        from core.cognitive_os import session_recovery
+        snap = await asyncio.to_thread(session_recovery.get_latest)
+        await ws.send_json({"type": "session_restored", "data": snap or {}})
+
+    elif msg_type == "routine_status":
+        from core.cognitive_os import routine_adapter
+        profile = await asyncio.to_thread(routine_adapter.get_current_energy_profile)
+        peaks = await asyncio.to_thread(routine_adapter.get_peak_hours)
+        await ws.send_json({"type": "routine_status", "data": {"profile": profile, "peak_hours": peaks}})
+
+    # ── Obsidian Brain ─────────────────────────────────────────────────
+    elif msg_type == "brain_graph_request":
+        try:
+            from core.obsidian_brain import obsidian_brain as _ob
+            view          = data.get("view", "global")
+            filter_cluster = data.get("cluster", "")
+            filter_type   = data.get("node_type", "")
+            max_nodes     = int(data.get("max_nodes", 300))
+            graph = await asyncio.to_thread(
+                _ob.serve_graph, view, filter_cluster, filter_type, max_nodes
+            )
+            await ws.send_json({"type": "brain_graph", "data": graph})
+        except Exception as e:
+            print(f"[Brain] graph_request error: {e}")
+            await ws.send_json({"type": "brain_graph", "data": {"nodes": [], "edges": [], "clusters": []}})
+
+    elif msg_type == "brain_node_detail":
+        node_id = data.get("id", "")
+        if node_id:
+            try:
+                from core.obsidian_brain import obsidian_brain as _ob
+                detail = await asyncio.to_thread(_ob.get_node_detail, node_id)
+                await ws.send_json({"type": "brain_node_detail", "data": detail or {}})
+            except Exception as e:
+                print(f"[Brain] node_detail error: {e}")
+
+    elif msg_type == "brain_reindex":
+        try:
+            from core.obsidian_brain import obsidian_brain as _ob
+            asyncio.create_task(asyncio.to_thread(_ob._full_index))
+            await ws.send_json({"type": "brain_reindex_started", "data": {}})
+        except Exception as e:
+            print(f"[Brain] reindex error: {e}")
+
+    elif msg_type == "brain_clusters":
+        try:
+            from core.obsidian_brain import obsidian_brain as _ob
+            clusters = await asyncio.to_thread(_ob.get_clusters)
+            await ws.send_json({"type": "brain_clusters", "data": {"clusters": clusters}})
+        except Exception as e:
+            print(f"[Brain] clusters error: {e}")
+
+
+async def _dispatch_safe(ws: WebSocket, msg_type: str, data: dict):
+    """Per-message error isolation — one bad handler must not kill the socket."""
+    try:
+        await _dispatch_message(ws, msg_type, data)
+    except WebSocketDisconnect:
+        manager.disconnect(ws)
+    except Exception as e:
+        print(f"[CORVUS WS] Handler error ({msg_type}): {e}")
+
+
 async def handle_websocket(ws: WebSocket):
     await manager.connect(ws)
     await vault.log_system_event("CORVUS UI connected")
@@ -2416,1041 +3474,19 @@ async def handle_websocket(ws: WebSocket):
     try:
         while True:
             raw = await ws.receive_text()
-            msg = json.loads(raw)
+            try:
+                msg = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                print("[CORVUS WS] Ignored malformed message")
+                continue
             msg_type = msg.get("type")
-            data = msg.get("data", {})
+            data = msg.get("data", {}) or {}
             alerts.register_activity()
 
-            if msg_type == "user_input":
-                text = data.get("text", "").strip()
-                if not text:
-                    continue
-
-                mem_context = await memory.build_memory_context(text)
-                augmented = f"{text}\n\n{mem_context}" if mem_context else text
-                await _stream_response(text, augmented)
-                await _log_activity("conversation", f"You: {text[:80]}")
-
-            elif msg_type == "trigger_analysis":
-                await manager.send_status("analyzing", "Scanning environment...")
-                result = await vision.analyze_now()
-                if result:
-                    await _handle_vision_analysis(result)
-
-            elif msg_type == "read_screen":
-                monitor = data.get("monitor", 0)
-                await _handle_screen_read(monitor)
-
-            elif msg_type == "cloud_boost_approve":
-                await boost.approve()
-
-            elif msg_type == "cloud_boost_deny":
-                await boost.deny()
-                await _log_activity("system", "Cloud boost denied by user")
-
-            elif msg_type == "cloud_boost_revoke":
-                boost.force_revoke()
-                await _log_activity("system", "Cloud boost manually revoked")
-
-            elif msg_type == "set_workspace":
-                path = data.get("path", "")
-                try:
-                    file_ops.set_workspace(path)
-                    design_intelligence.set_workspace(path)
-                    second_brain.set_workspace(path)
-                    files = file_ops.list_files()
-                    proj = file_ops.detect_project_type()
-                    await manager.broadcast({
-                        "type": "workspace",
-                        "data": {
-                            "path": path,
-                            "project_type": proj,
-                            "file_count": len(files),
-                            "files": files[:50],
-                        },
-                    })
-                    await _log_activity("system", f"Workspace set: {path} ({proj}, {len(files)} files)")
-                except Exception as e:
-                    await manager.broadcast({
-                        "type": "activity",
-                        "data": {
-                            "id": str(uuid.uuid4()),
-                            "timestamp": datetime.now().isoformat(),
-                            "type": "system",
-                            "content": f"Workspace error: {str(e)}",
-                        },
-                    })
-
-            elif msg_type == "code_request":
-                # Explicit coding request from UI
-                intent_text = data.get("intent", "")
-                if intent_text:
-                    element = pointer.last_element
-                    await manager.send_status("processing", "Coding...")
-                    result = await coder.edit(intent_text, element)
-                    await manager.broadcast({"type": "code_change", "data": result})
-                    reply = result.get("summary", "Done.")
-                    await _send_response(intent_text, reply)
-
-            elif msg_type == "identify_element":
-                # Manual trigger: identify what user is pointing at
-                frame = vision.get_current_frame()
-                if frame and pointer.finger_position:
-                    await _identify_pointed_element()
-                else:
-                    await manager.broadcast({
-                        "type": "activity",
-                        "data": {
-                            "id": str(uuid.uuid4()),
-                            "timestamp": datetime.now().isoformat(),
-                            "type": "system",
-                            "content": "No pointing gesture detected — hold index finger toward screen",
-                        },
-                    })
-
-            elif msg_type == "memory_search":
-                query = data.get("query", "")
-                if query:
-                    results = await memory.search(query, n=5)
-                    await manager.broadcast({
-                        "type": "memory_result",
-                        "data": {"query": query, "results": results},
-                    })
-
-            elif msg_type == "wake":
-                voice_in.wake()
-                await _handle_wake()
-
-            elif msg_type == "sleep":
-                voice_in.sleep()
-                await _handle_sleep()
-
-            # ── Terminal ──────────────────────────────────────────────────────
-            elif msg_type == "terminal_run":
-                cmd = data.get("command", "").strip()
-                confirmed = data.get("confirmed", False)
-                if cmd:
-                    result = await terminal.run(cmd, confirmed=confirmed)
-                    await manager.broadcast({
-                        "type": "terminal_result",
-                        "data": {
-                            "command": result.command,
-                            "stdout": result.stdout,
-                            "stderr": result.stderr,
-                            "returncode": result.returncode,
-                            "duration": result.duration,
-                            "success": result.success,
-                            "requires_confirm": result.requires_confirm,
-                            "working_dir": result.working_dir,
-                        },
-                    })
-                    if result.success:
-                        await _log_activity("system", f"Terminal: {cmd[:60]} — exit {result.returncode}")
-                    temporal_memory.record_terminal(cmd, result.success)
-                    friction.record_command_retry(cmd)
-                    bg_agents.add_changelog_entry(f"Terminal: {cmd[:60]}")
-                    second_brain.feed_terminal(cmd, result.stdout[:200] if result.success else result.stderr[:100])
-                    productivity.record_command()
-                    # Feed terminal commands into STDP cortex + Cognitive OS
-                    try:
-                        asyncio.create_task(asyncio.to_thread(neural_cortex.observe, cmd, "terminal"))
-                        from core.cognitive_os import cognitive_os
-                        cognitive_os.record_terminal_command(cmd)
-                        if not result.success:
-                            cognitive_os.record_error(result.stderr[:100])
-                    except Exception:
-                        pass
-                    try:
-                        from core.intent_buffer import intent_buffer
-                        intent_buffer.push_terminal(cmd, result.stdout[:150] if result.success else result.stderr[:100])
-                    except Exception:
-                        pass
-                    if workflow_recorder.is_recording:
-                        workflow_recorder.record_terminal(cmd, result.success)
-                    # Feed git commits to temporal memory
-                    if cmd.startswith('git commit'):
-                        temporal_memory.record('git_commit', cmd[:100])
-
-            elif msg_type == "terminal_cancel":
-                terminal.cancel_pending()
-
-            # ── Browser Pilot ─────────────────────────────────────────────────
-            elif msg_type == "browser_execute":
-                intent = data.get("intent", "").strip()
-                if intent:
-                    await manager.send_status("processing", "Browser pilot...")
-                    result = await browser_pilot.execute(intent)
-                    await manager.broadcast({
-                        "type": "browser_action",
-                        "data": {
-                            "intent": result.intent,
-                            "action_taken": result.action_taken,
-                            "url": result.url,
-                            "screenshot_b64": result.screenshot_b64,
-                            "success": result.success,
-                            "error": result.error,
-                        },
-                    })
-                    await _log_activity("system", f"Browser: {result.action_taken}")
-                    if workflow_recorder.is_recording:
-                        workflow_recorder.record_browser(intent)
-                    await manager.send_status("idle")
-
-            elif msg_type == "browser_close":
-                await browser_pilot.stop()
-                await _log_activity("system", "Browser pilot closed")
-
-            # ── Document Scanner ──────────────────────────────────────────────
-            elif msg_type == "scan_document":
-                frame = vision.get_current_frame()
-                if frame:
-                    import base64
-                    import numpy as np
-                    import cv2
-                    raw = base64.b64decode(frame)
-                    nparr = np.frombuffer(raw, np.uint8)
-                    bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-                    if bgr is not None:
-                        await manager.send_status("analyzing", "Scanning document...")
-                        result = await scanner.scan_frame(bgr)
-                        await manager.broadcast({
-                            "type": "scan_result",
-                            "data": {
-                                "warped_image_b64": result.warped_image_b64,
-                                "extracted_text": result.extracted_text,
-                                "summary": result.summary,
-                                "obsidian_path": result.obsidian_path,
-                                "success": result.success,
-                                "error": result.error,
-                            },
-                        })
-                        if result.success:
-                            await _log_activity("analysis", f"Document scanned: {result.summary[:80]}")
-                            # Feed scan into study mode for packet detection
-                            study_info = await physical_study.process_scan(result.extracted_text, result.summary)
-                            if study_info:
-                                await manager.broadcast({"type": "study_scan_assist", "data": study_info})
-                            # If music theory content detected, route to music engine
-                            text_lower = (result.extracted_text + result.summary).lower()
-                            if any(w in text_lower for w in ['chord', 'scale', 'interval', 'roman numeral', 'staff', 'treble', 'bass clef', 'key signature']):
-                                theory_hint = await music_theory.analyze_from_image(
-                                    result.warped_image_b64 or frame,
-                                    "What music theory concepts are on this worksheet? Give brief hints."
-                                )
-                                if theory_hint:
-                                    await manager.broadcast({
-                                        "type": "music_theory_result",
-                                        "data": {"question": "Worksheet analysis", "answer": theory_hint},
-                                    })
-                        await manager.send_status("idle")
-                else:
-                    await _log_activity("system", "No camera frame available for document scan")
-
-            # ── Meeting Assistant ─────────────────────────────────────────────
-            elif msg_type == "meeting_start":
-                title = data.get("title", "")
-                ok = await meeting.start(title)
-                if ok:
-                    await manager.broadcast({
-                        "type": "meeting_state",
-                        "data": {
-                            "active": True,
-                            "title": meeting.state.title,
-                            "obsidian_path": meeting.state.obsidian_path,
-                        },
-                    })
-                    await _log_activity("system", f"Meeting started: {meeting.state.title}")
-                    reply = f"Meeting recording started, sir. I'll transcribe and summarise every two minutes."
-                    await _send_response("meeting start", reply)
-                else:
-                    await _log_activity("system", "Meeting assistant unavailable — sounddevice/whisper not installed")
-
-            elif msg_type == "meeting_stop":
-                note_path = await meeting.stop()
-                await manager.broadcast({
-                    "type": "meeting_state",
-                    "data": {"active": False, "obsidian_path": note_path},
-                })
-                await _log_activity("system", "Meeting ended — notes saved")
-                reply = f"Meeting ended. Notes saved to Obsidian, sir."
-                await _send_response("meeting stop", reply)
-
-            # ── Writing Style ─────────────────────────────────────────────────
-            elif msg_type == "style_ingest_text":
-                text = data.get("text", "")
-                if text:
-                    words = await style_engine.ingest_text(text, 'manual')
-                    await manager.broadcast({
-                        "type": "style_update",
-                        "data": {
-                            "sample_count": style_engine.profile.sample_count,
-                            "status": style_engine.status_summary(),
-                        },
-                    })
-                    await _log_activity("system", f"Style: ingested {words} words")
-
-            elif msg_type == "style_ingest_doc":
-                url = data.get("url", "")
-                if url:
-                    await manager.send_status("analyzing", "Fetching document...")
-                    result = await style_engine.ingest_google_doc(url)
-                    await manager.broadcast({
-                        "type": "style_update",
-                        "data": {
-                            "sample_count": style_engine.profile.sample_count,
-                            "status": result,
-                        },
-                    })
-                    await _log_activity("system", f"Style: {result[:80]}")
-                    await manager.send_status("idle")
-
-            elif msg_type == "style_humanize":
-                text = data.get("text", "")
-                context = data.get("context", "")
-                if text:
-                    await manager.send_status("processing", "Rewriting...")
-                    rewritten = await style_engine.humanize(text, context)
-                    analysis = await style_engine.analyze_detectability(rewritten)
-                    await manager.broadcast({
-                        "type": "style_result",
-                        "data": {
-                            "original": text,
-                            "rewritten": rewritten,
-                            "analysis": analysis,
-                        },
-                    })
-                    await manager.send_status("idle")
-
-            elif msg_type == "style_generate":
-                topic = data.get("topic", "")
-                length = data.get("length", "medium")
-                if topic:
-                    await manager.send_status("processing", "Writing...")
-                    generated = await style_engine.generate_in_style(topic, length)
-                    analysis = await style_engine.analyze_detectability(generated)
-                    await manager.broadcast({
-                        "type": "style_result",
-                        "data": {
-                            "original": f"[Generated on: {topic}]",
-                            "rewritten": generated,
-                            "analysis": analysis,
-                        },
-                    })
-                    await manager.send_status("idle")
-
-            elif msg_type == "style_status":
-                await manager.broadcast({
-                    "type": "style_update",
-                    "data": {
-                        "sample_count": style_engine.profile.sample_count,
-                        "status": style_engine.status_summary(),
-                    },
-                })
-
-            elif msg_type == "design_memory_add_rule":
-                rule = data.get("rule", "")
-                if rule:
-                    design_memory.add_explicit_rule(rule)
-                    design_intelligence.add_explicit_rule(rule)
-                    await _log_activity("system", f"Design rule added: {rule[:80]}")
-
-            elif msg_type == "design_memory_status":
-                stats = design_memory.get_stats()
-                await manager.broadcast({
-                    "type": "design_memory_stats",
-                    "data": stats,
-                })
-
-            # ── Design Intelligence ────────────────────────────────────────────
-            elif msg_type == "design_profile_set":
-                profile_id = data.get("profile", "")
-                if profile_id:
-                    msg_out = design_intelligence.set_profile(profile_id)
-                    await _log_activity("system", msg_out)
-                    await manager.broadcast({
-                        "type": "design_intelligence_stats",
-                        "data": design_intelligence.get_stats(),
-                    })
-
-            elif msg_type == "design_ingest_vision_board":
-                url = data.get("url", "")
-                description = data.get("description", "")
-                frame = data.get("frame_b64", "") or vision.get_current_frame()
-                if frame:
-                    await manager.send_status("analyzing", "Ingesting vision board...")
-                    result = await design_intelligence.ingest_vision_board(frame, description)
-                    await manager.broadcast({
-                        "type": "design_intelligence_result",
-                        "data": {"source": "vision_board", "result": result},
-                    })
-                    await _log_activity("system", f"Vision board ingested: {result[:80]}")
-                    await manager.send_status("idle")
-                elif url:
-                    await manager.send_status("analyzing", "Reading vision board URL...")
-                    result = await design_intelligence.ingest_url(url)
-                    await manager.broadcast({
-                        "type": "design_intelligence_result",
-                        "data": {"source": "url", "result": result},
-                    })
-                    await _log_activity("system", f"URL ingested: {result[:80]}")
-                    await manager.send_status("idle")
-
-            elif msg_type == "design_apply_intent":
-                intent = data.get("intent", "")
-                if intent:
-                    params = design_intelligence.apply_intent(intent)
-                    await manager.broadcast({
-                        "type": "design_intelligence_result",
-                        "data": {"source": "intent", "intent": intent, "parameters": params},
-                    })
-                    await _log_activity("system", f"Design intent applied: {intent}")
-
-            elif msg_type == "design_critique_request":
-                frame = vision.get_current_frame()
-                context = data.get("context", "")
-                if frame:
-                    await manager.send_status("analyzing", "Critiquing design...")
-                    critique = await design_intelligence.critique_from_image(frame, context)
-                    await manager.broadcast({
-                        "type": "design_intelligence_result",
-                        "data": {"source": "critique", "result": critique},
-                    })
-                    await manager.send_status("idle")
-
-            elif msg_type == "design_explain":
-                await manager.send_status("processing", "Building explanation...")
-                explanation = design_intelligence.explain_last_choices()
-                await manager.broadcast({
-                    "type": "design_intelligence_result",
-                    "data": {"source": "explanation", "result": explanation},
-                })
-                await manager.send_status("idle")
-
-            elif msg_type == "design_intelligence_status":
-                await manager.broadcast({
-                    "type": "design_intelligence_stats",
-                    "data": design_intelligence.get_stats(),
-                })
-
-            # ── Authority confirmation ─────────────────────────────────────────
-            elif msg_type == "action_confirm":
-                result = await authority.confirm()
-                if result:
-                    await _send_response("[CORVUS]", result.output or result.description)
-                    await manager.broadcast({"type": "action_result", "data": result.to_dict()})
-                    if result.data.get('screenshot'):
-                        await manager.broadcast({
-                            "type": "browser_action",
-                            "data": {"screenshot_b64": result.data['screenshot'], "success": True},
-                        })
-
-            elif msg_type == "action_cancel":
-                authority.cancel()
-                await _send_response("[CORVUS]", "Action cancelled, sir.")
-                await manager.broadcast({"type": "action_cancelled", "data": {}})
-
-            # ── Gesture Learner ────────────────────────────────────────────────
-            elif msg_type == "gesture_train_start":
-                command = data.get("command", "")
-                name = data.get("name", "")
-                if command:
-                    reply = await gesture_learner.start_training(command, name)
-                    await _send_response("[CORVUS]", reply)
-                    await manager.broadcast({
-                        "type": "gesture_training_state",
-                        "data": {"phase": "countdown", "command": command},
-                    })
-
-            elif msg_type == "gesture_train_cancel":
-                gesture_learner.cancel_training()
-                await _log_activity("system", "Gesture training cancelled")
-                await manager.broadcast({"type": "gesture_training_state", "data": {"phase": "cancelled"}})
-
-            elif msg_type == "gesture_delete":
-                command = data.get("command", "")
-                if command and gesture_learner.delete_gesture(command):
-                    await _log_activity("system", f"Gesture deleted: {command}")
-
-            elif msg_type == "gesture_status":
-                await manager.broadcast({
-                    "type": "gesture_status",
-                    "data": gesture_learner.get_status(),
-                })
-
-            # ── Physical Study Mode ────────────────────────────────────────────
-            elif msg_type == "study_set_packet":
-                name = data.get("name", "")
-                subject = data.get("subject", "")
-                if name:
-                    packet = physical_study.manually_set_packet(name, subject)
-                    music_theory.record_packet(name)
-                    await manager.broadcast({
-                        "type": "study_packet",
-                        "data": packet.to_dict(),
-                    })
-                    await _log_activity("system", f"Study packet: {name} ({packet.subject})")
-
-            elif msg_type == "study_update_completion":
-                pct = data.get("percent", 0)
-                physical_study.update_packet_completion(pct)
-
-            elif msg_type == "study_ask":
-                question = data.get("question", "")
-                if question:
-                    await manager.send_status("processing", "Looking that up...")
-                    # Route to music theory engine if music-related
-                    q_lower = question.lower()
-                    if any(w in q_lower for w in ['chord', 'scale', 'interval', 'note', 'key', 'rhythm', 'cadence', 'music', 'theory']):
-                        answer = await music_theory.analyze(question)
-                    else:
-                        answer = await physical_study.provide_study_help(question)
-                    await _send_response("[CORVUS Study]", answer)
-                    await manager.send_status("idle")
-
-            elif msg_type == "study_status":
-                await manager.broadcast({
-                    "type": "study_status",
-                    "data": physical_study.get_status(),
-                })
-
-            # ── Music Theory ───────────────────────────────────────────────────
-            elif msg_type == "music_theory_ask":
-                question = data.get("question", "")
-                context = data.get("context", "")
-                level = data.get("level", "")
-                if question:
-                    await manager.send_status("processing", "Analyzing...")
-                    answer = await music_theory.analyze(question, context, level)
-                    await manager.broadcast({
-                        "type": "music_theory_result",
-                        "data": {"question": question, "answer": answer},
-                    })
-                    await _send_response("[Music Theory]", answer)
-                    await manager.send_status("idle")
-
-            elif msg_type == "music_theory_image":
-                question = data.get("question", "")
-                frame = vision.get_current_frame()
-                if frame:
-                    await manager.send_status("analyzing", "Reading sheet music...")
-                    answer = await music_theory.analyze_from_image(frame, question)
-                    await manager.broadcast({
-                        "type": "music_theory_result",
-                        "data": {"question": question or "Sheet music analysis", "answer": answer},
-                    })
-                    await _send_response("[Music Theory]", answer)
-                    await manager.send_status("idle")
-                else:
-                    await _log_activity("system", "No camera frame for sheet music analysis")
-
-            elif msg_type == "music_theory_exercise":
-                concept = data.get("concept", "")
-                if concept:
-                    await manager.send_status("processing", "Generating exercise...")
-                    exercise = await music_theory.generate_exercise(concept)
-                    await manager.broadcast({
-                        "type": "music_theory_result",
-                        "data": {"question": f"Exercise: {concept}", "answer": exercise},
-                    })
-                    await manager.send_status("idle")
-                else:
-                    # Generate for weakest concepts
-                    await manager.send_status("processing", "Generating targeted practice...")
-                    exercise = await music_theory.generate_targeted_exercises()
-                    await manager.broadcast({
-                        "type": "music_theory_result",
-                        "data": {"question": "Targeted practice", "answer": exercise},
-                    })
-                    await manager.send_status("idle")
-
-            elif msg_type == "music_theory_check_answer":
-                question = data.get("question", "")
-                answer = data.get("answer", "")
-                concept = data.get("concept", "")
-                if question and answer:
-                    result = await music_theory.check_answer(question, answer, concept)
-                    await manager.broadcast({
-                        "type": "music_theory_check_result",
-                        "data": result,
-                    })
-
-            elif msg_type == "music_theory_set_level":
-                level = data.get("level", "")
-                if level:
-                    msg = music_theory.set_level(level)
-                    await _log_activity("system", msg)
-                    await manager.broadcast({
-                        "type": "music_theory_status",
-                        "data": music_theory.get_status(),
-                    })
-
-            elif msg_type == "music_theory_status":
-                await manager.broadcast({
-                    "type": "music_theory_status",
-                    "data": music_theory.get_status(),
-                })
-
-            elif msg_type == "music_theory_ear_training":
-                drill_type = data.get("type", "intervals")
-                count = data.get("count", 5)
-                await manager.send_status("processing", "Generating drill...")
-                drill = await music_theory.ear_training_drill(drill_type, count)
-                await manager.broadcast({
-                    "type": "music_theory_result",
-                    "data": {"question": f"Ear training: {drill_type}", "answer": drill},
-                })
-                await manager.send_status("idle")
-
-            # ── Second Brain Search ────────────────────────────────────────────
-            elif msg_type == "second_brain_search":
-                query = data.get("query", "")
-                if query:
-                    await manager.send_status("processing", f"Searching: {query[:30]}...")
-                    result = await second_brain.search_with_synthesis(query)
-                    await manager.broadcast({
-                        "type": "second_brain_result",
-                        "data": {"query": query, **result},
-                    })
-                    await manager.send_status("idle")
-
-            elif msg_type == "second_brain_status":
-                await manager.broadcast({
-                    "type": "second_brain_status",
-                    "data": second_brain.get_status(),
-                })
-
-            # ── Workflow Recorder ──────────────────────────────────────────────
-            elif msg_type == "workflow_start":
-                reply = workflow_recorder.start_recording()
-                await manager.broadcast({"type": "workflow_state", "data": {"recording": True, "steps": 0}})
-                await _send_response("[CORVUS]", reply)
-
-            elif msg_type == "workflow_save":
-                name = data.get("name", "unnamed")
-                description = data.get("description", "")
-                reply = workflow_recorder.save_workflow(name, description)
-                await manager.broadcast({
-                    "type": "workflow_state",
-                    "data": {"recording": False, "steps": 0, "saved": name},
-                })
-                await _send_response("[CORVUS]", reply)
-
-            elif msg_type == "workflow_cancel":
-                reply = workflow_recorder.cancel_recording()
-                await manager.broadcast({"type": "workflow_state", "data": {"recording": False}})
-
-            elif msg_type == "workflow_replay":
-                name = data.get("name", "")
-                if name:
-                    asyncio.create_task(_replay_workflow(name))
-
-            elif msg_type == "workflow_list":
-                await manager.broadcast({
-                    "type": "workflow_list",
-                    "data": {"workflows": workflow_recorder.list_workflows()},
-                })
-
-            elif msg_type == "workflow_delete":
-                name = data.get("name", "")
-                if name:
-                    workflow_recorder.delete_workflow(name)
-                    await manager.broadcast({
-                        "type": "workflow_list",
-                        "data": {"workflows": workflow_recorder.list_workflows()},
-                    })
-
-            # ── Productivity Analytics ─────────────────────────────────────────
-            elif msg_type == "productivity_today":
-                await manager.broadcast({
-                    "type": "productivity_summary",
-                    "data": productivity.get_today_summary(),
-                })
-
-            elif msg_type == "productivity_week":
-                await manager.broadcast({
-                    "type": "productivity_week",
-                    "data": productivity.get_week_summary(),
-                })
-
-            elif msg_type == "productivity_report":
-                asyncio.create_task(_generate_productivity_report())
-
-            # ── Video Intelligence ─────────────────────────────────────────────
-            elif msg_type == "video_capture":
-                url = data.get("url", "")
-                title = data.get("title", "")
-                if url:
-                    await manager.send_status("analyzing", "Capturing video notes...")
-                    note = await video_intel.capture_video(url.split('v=')[-1][:11], title, url)
-                    if note:
-                        await manager.broadcast({
-                            "type": "video_note_ready",
-                            "data": {
-                                "video_id": note.video_id,
-                                "title": note.title,
-                                "summary": note.summary,
-                                "key_concepts": note.key_concepts,
-                                "obsidian_path": note.obsidian_path,
-                            },
-                        })
-                    await manager.send_status("idle")
-
-            # ── Clipboard ─────────────────────────────────────────────────────
-            elif msg_type == "clipboard_status":
-                await manager.broadcast({
-                    "type": "clipboard_status",
-                    "data": {"available": clipboard_monitor.available},
-                })
-
-            elif msg_type == "clipboard_push":
-                content = data.get("content", "")
-                if content:
-                    try:
-                        from core.intent_buffer import intent_buffer
-                        intent_buffer.push_clipboard(content)
-                    except Exception:
-                        pass
-
-            elif msg_type == "tab_push":
-                title = data.get("title", "")
-                if title:
-                    try:
-                        from core.intent_buffer import intent_buffer
-                        intent_buffer.push_tab(title)
-                    except Exception:
-                        pass
-
-            elif msg_type == "intent_context":
-                try:
-                    from core.intent_buffer import intent_buffer
-                    await manager.broadcast({
-                        "type": "intent_context",
-                        "data": {
-                            "context": intent_buffer.build_context(),
-                            "task": intent_buffer.get_active_task(),
-                            "last_cmd": intent_buffer.get_last_terminal_cmd(),
-                            "last_voice": intent_buffer.get_last_voice(),
-                        },
-                    })
-                except Exception:
-                    pass
-
-            elif msg_type == "air_mouse_sensitivity":
-                try:
-                    from core.air_mouse import air_mouse
-                    air_mouse.set_sensitivity(
-                        smoothing=data.get("smoothing"),
-                        dwell_ms=data.get("dwellMs"),
-                        dead_zone=data.get("deadZone"),
-                        velocity_cap=data.get("velocityCap"),
-                    )
-                    await manager.broadcast({"type": "air_mouse_sensitivity_applied", "data": data})
-                except Exception as e:
-                    print(f"[AirMouse] Sensitivity update error: {e}")
-
-            # ── Voice Fingerprint ──────────────────────────────────────────────
-            elif msg_type == "voice_fingerprint_status":
-                try:
-                    from core.voice_fingerprint import voice_fingerprint
-                    await manager.broadcast({
-                        "type": "voice_fingerprint_status",
-                        "data": voice_fingerprint.get_status(),
-                    })
-                except Exception as e:
-                    print(f"[VoiceFingerprint] Status error: {e}")
-
-            elif msg_type == "voice_fingerprint_enroll":
-                # audio_b64: base64-encoded raw PCM bytes (16kHz, 16-bit, mono)
-                import base64
-                raw = data.get("audio_b64", "")
-                if raw:
-                    try:
-                        from core.voice_fingerprint import voice_fingerprint
-                        pcm = base64.b64decode(raw)
-                        ok = await voice_fingerprint.enroll(pcm)
-                        await manager.broadcast({
-                            "type": "voice_fingerprint_enrolled",
-                            "data": {"ok": ok, **voice_fingerprint.get_status()},
-                        })
-                    except Exception as e:
-                        print(f"[VoiceFingerprint] Enroll error: {e}")
-                        await manager.broadcast({
-                            "type": "voice_fingerprint_enrolled",
-                            "data": {"ok": False, "error": str(e)},
-                        })
-
-            elif msg_type == "voice_fingerprint_clear":
-                try:
-                    from core.voice_fingerprint import voice_fingerprint
-                    voice_fingerprint.clear()
-                    await manager.broadcast({
-                        "type": "voice_fingerprint_status",
-                        "data": voice_fingerprint.get_status(),
-                    })
-                except Exception as e:
-                    print(f"[VoiceFingerprint] Clear error: {e}")
-
-            elif msg_type == "voice_fingerprint_threshold":
-                t = data.get("threshold")
-                if t is not None:
-                    try:
-                        from core.voice_fingerprint import voice_fingerprint
-                        voice_fingerprint.set_threshold(float(t))
-                        await manager.broadcast({
-                            "type": "voice_fingerprint_status",
-                            "data": voice_fingerprint.get_status(),
-                        })
-                    except Exception as e:
-                        print(f"[VoiceFingerprint] Threshold error: {e}")
-
-            elif msg_type == "watchdog_status_request":
-                try:
-                    from core.watchdog import watchdog
-                    await manager.broadcast({
-                        "type": "watchdog_status",
-                        "data": watchdog.get_status(),
-                    })
-                except Exception:
-                    pass
-
-            # ── STDP Neural Cortex ─────────────────────────────────────────────
-            elif msg_type == "cortex_think":
-                query = data.get("query", "")
-                if query:
-                    asyncio.create_task(asyncio.to_thread(neural_cortex.observe, query, "query"))
-                    result = await asyncio.to_thread(neural_cortex.think, query)
-                    nodes = await asyncio.to_thread(neural_cortex.get_neural_nodes_for_ui, 60)
-                    await manager.broadcast({
-                        "type": "cortex_thought",
-                        "data": {
-                            "query": query,
-                            "associations": result["associations"],
-                            "assemblies": result["assemblies"],
-                            "active_labels": result["active_labels"],
-                            "confidence": result["confidence"],
-                            "seed_concepts": result["seed_concepts"],
-                        },
-                    })
-                    await manager.broadcast({"type": "neural_update", "data": {"nodes": nodes}})
-
-            elif msg_type == "cortex_stats":
-                await manager.broadcast({
-                    "type": "cortex_stats",
-                    "data": neural_cortex.get_stats(),
-                })
-
-            elif msg_type == "cortex_observe":
-                text = data.get("text", "")
-                etype = data.get("event_type", "manual")
-                if text:
-                    neural_cortex.observe(text, event_type=etype)
-                    await manager.broadcast({
-                        "type": "cortex_stats",
-                        "data": neural_cortex.get_stats(),
-                    })
-
-            elif msg_type == "cortex_save":
-                spiking_net.save()
-                await manager.broadcast({
-                    "type": "activity",
-                    "data": {
-                        "id": str(uuid.uuid4()),
-                        "timestamp": datetime.now().isoformat(),
-                        "type": "system",
-                        "content": f"Neural network saved — {len(spiking_net.neurons)} neurons, {len(spiking_net.synapses)} synapses",
-                    },
-                })
-
-            # ── Targeting Overlay ──────────────────────────────────────────────
-            elif msg_type == "screen_region_capture":
-                monitor_idx = data.get("monitor", 0)
-                x_pct = float(data.get("x_pct", 0.0))
-                y_pct = float(data.get("y_pct", 0.0))
-                w_pct = float(data.get("w_pct", 0.3))
-                h_pct = float(data.get("h_pct", 0.25))
-                await _capture_screen_region(ws, monitor_idx, x_pct, y_pct, w_pct, h_pct)
-
-            elif msg_type == "targeting_code_request":
-                intent_text = data.get("intent", "")
-                element_ctx = data.get("element_context", "")
-                if intent_text:
-                    full_intent = f"{intent_text}\n\nContext: {element_ctx}" if element_ctx else intent_text
-                    await manager.send_status("processing", "Applying fix...")
-                    result = await coder.edit(full_intent, None)
-                    await manager.broadcast({"type": "code_change", "data": result})
-                    await _send_response(intent_text, result.get("summary", "Done."))
-                    await manager.send_status("idle")
-
-            # ── Cognitive OS ───────────────────────────────────────────────────
-            elif msg_type == "hand_tracking_toggle":
-                enabled = data.get("enabled", not vision.hand_tracking_hud)
-                vision.hand_tracking_hud = bool(enabled)
-                await manager.broadcast({"type": "hand_tracking_hud", "data": {"enabled": vision.hand_tracking_hud}})
-
-            # ── Air Mouse ──────────────────────────────────────────────────────
-            elif msg_type == "air_mouse_enable":
-                from core.air_mouse import air_mouse
-                air_mouse.enable(bool(data.get("enabled", True)))
-                await manager.broadcast({"type": "air_mouse_state", "data": air_mouse._state_dict()})
-
-            elif msg_type == "air_mouse_monitor":
-                from core.air_mouse import air_mouse
-                air_mouse.set_active_monitor(int(data.get("index", 0)))
-                await manager.broadcast({"type": "air_mouse_state", "data": air_mouse._state_dict()})
-
-            elif msg_type == "air_mouse_calibrate_start":
-                from core.air_mouse import air_mouse
-                monitor_idx = int(data.get("monitor", 0))
-                air_mouse.start_calibration(monitor_idx)
-                await manager.broadcast({"type": "air_mouse_state", "data": air_mouse._state_dict()})
-                await _send_response("[CORVUS]", f"Calibration started for monitor {monitor_idx}. Point at the top-left corner and pinch, sir.")
-
-            elif msg_type == "air_mouse_cancel":
-                from core.air_mouse import air_mouse
-                air_mouse.cancel()
-                await manager.broadcast({"type": "air_mouse_state", "data": air_mouse._state_dict()})
-
-            elif msg_type == "air_mouse_monitors":
-                from core.air_mouse import air_mouse
-                await ws.send_json({"type": "air_mouse_monitors", "data": {"monitors": air_mouse.get_monitor_info()}})
-
-            elif msg_type == "cognitive_dashboard":
-                from core.cognitive_os import cognitive_os
-                dashboard = await asyncio.to_thread(cognitive_os.get_dashboard)
-                await ws.send_json({"type": "cognitive_dashboard", "data": dashboard})
-
-            elif msg_type == "goal_add":
-                from core.cognitive_os import goal_tracker
-                title = data.get("title", "")
-                if title:
-                    gid = await asyncio.to_thread(
-                        goal_tracker.add_goal,
-                        title,
-                        data.get("description", ""),
-                        data.get("category", "general"),
-                        data.get("target_date", ""),
-                        data.get("milestones", []),
-                    )
-                    goals = await asyncio.to_thread(goal_tracker.list_goals)
-                    await ws.send_json({"type": "goals_update", "data": {"goals": goals, "added_id": gid}})
-
-            elif msg_type == "goal_list":
-                from core.cognitive_os import goal_tracker
-                goals = await asyncio.to_thread(goal_tracker.list_goals, data.get("status", "active"))
-                await ws.send_json({"type": "goals_update", "data": {"goals": goals}})
-
-            elif msg_type == "goal_progress":
-                from core.cognitive_os import goal_tracker
-                gid = data.get("id")
-                progress = data.get("progress", 0.0)
-                if gid is not None:
-                    await asyncio.to_thread(goal_tracker.update_progress, int(gid), float(progress))
-                    goals = await asyncio.to_thread(goal_tracker.list_goals)
-                    await ws.send_json({"type": "goals_update", "data": {"goals": goals}})
-
-            elif msg_type == "goal_milestone":
-                from core.cognitive_os import goal_tracker
-                gid = data.get("id")
-                idx = data.get("milestone_index", 0)
-                if gid is not None:
-                    await asyncio.to_thread(goal_tracker.complete_milestone, int(gid), int(idx))
-                    goals = await asyncio.to_thread(goal_tracker.list_goals)
-                    await ws.send_json({"type": "goals_update", "data": {"goals": goals}})
-
-            elif msg_type == "shadow_sessions":
-                from core.cognitive_os import shadow_workspace
-                sessions = await asyncio.to_thread(shadow_workspace.get_interrupted_sessions, 24)
-                await ws.send_json({"type": "shadow_sessions", "data": {"sessions": sessions}})
-
-            elif msg_type == "shadow_resume":
-                from core.cognitive_os import shadow_workspace
-                sid = data.get("session_id", "")
-                ctx = await asyncio.to_thread(shadow_workspace.resume_session, sid)
-                if ctx:
-                    summary = ctx.get("summary", ctx.get("task", "previous session"))
-                    await _send_response("[CORVUS Shadow]", f"Resuming: {summary}")
-                await ws.send_json({"type": "shadow_resumed", "data": {"session_id": sid, "context": ctx}})
-
-            elif msg_type == "procrastination_status":
-                from core.cognitive_os import procrastination_guard
-                status = await asyncio.to_thread(procrastination_guard.get_status)
-                await ws.send_json({"type": "procrastination_status", "data": status})
-
-            elif msg_type == "intent_stack":
-                from core.cognitive_os import intent_recovery
-                stack = intent_recovery.get_stack()
-                focus = intent_recovery.get_current_focus()
-                await ws.send_json({"type": "intent_stack", "data": {"stack": stack, "current_focus": focus}})
-
-            elif msg_type == "knowledge_status":
-                from core.cognitive_os import knowledge_tracker
-                summary = await asyncio.to_thread(knowledge_tracker.get_expertise_summary)
-                due = await asyncio.to_thread(knowledge_tracker.get_due_for_review, 5)
-                await ws.send_json({"type": "knowledge_status", "data": {"summary": summary, "due": due}})
-
-            elif msg_type == "session_snapshot":
-                from core.cognitive_os import session_recovery
-                snap = session_recovery.build_snapshot(
-                    brain.conversation_history,
-                    data.get("active_files", []),
-                    data.get("task", ""),
-                )
-                await asyncio.to_thread(session_recovery.snapshot, snap)
-                await ws.send_json({"type": "session_snapped", "data": {"ok": True}})
-
-            elif msg_type == "session_restore":
-                from core.cognitive_os import session_recovery
-                snap = await asyncio.to_thread(session_recovery.get_latest)
-                await ws.send_json({"type": "session_restored", "data": snap or {}})
-
-            elif msg_type == "routine_status":
-                from core.cognitive_os import routine_adapter
-                profile = await asyncio.to_thread(routine_adapter.get_current_energy_profile)
-                peaks = await asyncio.to_thread(routine_adapter.get_peak_hours)
-                await ws.send_json({"type": "routine_status", "data": {"profile": profile, "peak_hours": peaks}})
-
-            # ── Obsidian Brain ─────────────────────────────────────────────────
-            elif msg_type == "brain_graph_request":
-                try:
-                    from core.obsidian_brain import obsidian_brain as _ob
-                    view          = data.get("view", "global")
-                    filter_cluster = data.get("cluster", "")
-                    filter_type   = data.get("node_type", "")
-                    max_nodes     = int(data.get("max_nodes", 300))
-                    graph = await asyncio.to_thread(
-                        _ob.serve_graph, view, filter_cluster, filter_type, max_nodes
-                    )
-                    await ws.send_json({"type": "brain_graph", "data": graph})
-                except Exception as e:
-                    print(f"[Brain] graph_request error: {e}")
-                    await ws.send_json({"type": "brain_graph", "data": {"nodes": [], "edges": [], "clusters": []}})
-
-            elif msg_type == "brain_node_detail":
-                node_id = data.get("id", "")
-                if node_id:
-                    try:
-                        from core.obsidian_brain import obsidian_brain as _ob
-                        detail = await asyncio.to_thread(_ob.get_node_detail, node_id)
-                        await ws.send_json({"type": "brain_node_detail", "data": detail or {}})
-                    except Exception as e:
-                        print(f"[Brain] node_detail error: {e}")
-
-            elif msg_type == "brain_reindex":
-                try:
-                    from core.obsidian_brain import obsidian_brain as _ob
-                    asyncio.create_task(asyncio.to_thread(_ob._full_index))
-                    await ws.send_json({"type": "brain_reindex_started", "data": {}})
-                except Exception as e:
-                    print(f"[Brain] reindex error: {e}")
-
-            elif msg_type == "brain_clusters":
-                try:
-                    from core.obsidian_brain import obsidian_brain as _ob
-                    clusters = await asyncio.to_thread(_ob.get_clusters)
-                    await ws.send_json({"type": "brain_clusters", "data": {"clusters": clusters}})
-                except Exception as e:
-                    print(f"[Brain] clusters error: {e}")
-
+            if msg_type in _LONG_RUNNING_TYPES:
+                asyncio.create_task(_dispatch_safe(ws, msg_type, data))
+            else:
+                await _dispatch_safe(ws, msg_type, data)
     except WebSocketDisconnect:
         manager.disconnect(ws)
     except Exception as e:
