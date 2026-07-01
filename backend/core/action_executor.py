@@ -242,7 +242,7 @@ async def route_action(action: ActionRequest) -> ActionResult:
             success=False,
             action_type=a.action_type,
             description=a.description,
-            error='Account security changes must be done manually, sir. I will not touch security settings.',
+            error='Account security changes must be done manually. I will not touch security settings.',
         ),
     }
 

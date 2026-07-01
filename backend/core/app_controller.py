@@ -199,7 +199,7 @@ class AppController:
         return ActionResult(
             success=False, action_type=action.action_type,
             description=action.description,
-            error="File deletion requires you to select files manually, sir. I will not delete files programmatically.",
+            error="File deletion requires you to select files manually. I will not delete files programmatically.",
         )
 
     def _extract_app_name(self, text: str) -> Optional[str]:

@@ -409,7 +409,7 @@ class MusicTheoryEngine:
             self._save()
             return response
         except Exception as e:
-            return f"Music theory analysis unavailable, sir: {e}"
+            return f"Music theory analysis unavailable: {e}"
 
     async def analyze_from_image(self, image_b64: str, question: str = '') -> str:
         """Analyze sheet music, worksheet, or notation from a camera frame."""
@@ -609,13 +609,13 @@ class MusicTheoryEngine:
         if level.lower() in AI_LEVEL_PROMPTS:
             self._profile.level = level.lower()
             self._save()
-            return f"Theory level set to {level}, sir."
+            return f"Theory level set to {level}."
         return f"Unknown level. Valid: {', '.join(AI_LEVEL_PROMPTS.keys())}"
 
     def set_instrument(self, instrument: str) -> str:
         self._profile.instrument = instrument.lower()
         self._save()
-        return f"Instrument set to {instrument}, sir."
+        return f"Instrument set to {instrument}."
 
 
 music_theory = MusicTheoryEngine()

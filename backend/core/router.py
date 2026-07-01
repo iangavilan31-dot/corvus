@@ -115,7 +115,7 @@ class AIRouter:
 
         if not ollama_up:
             return (
-                "I'm unable to process that, sir. Ollama is offline. "
+                "I'm unable to process that. Ollama is offline. "
                 "Run `ollama serve` to bring it back online."
             )
         return await self._ollama_chat(messages, max_tokens, temperature, model)
@@ -165,10 +165,16 @@ class AIRouter:
             )
             r.raise_for_status()
             return r.json()["message"]["content"].strip()
-        except Exception as e:
-            print(f"[CORVUS Router] Ollama chat error: {e}")
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            # Only a failed CONNECTION means Ollama is down. A slow generation
+            # or a bad model name must not flip the whole backend "offline"
+            # for 60 s of "Ollama is offline" replies.
+            print(f"[CORVUS Router] Ollama unreachable: {e}")
             self._ollama_available = False
             self._ollama_checked_at = time.monotonic()
+            return ""
+        except Exception as e:
+            print(f"[CORVUS Router] Ollama chat error: {e}")
             return ""
 
     async def stream_sentences(
@@ -202,6 +208,10 @@ class AIRouter:
                 json=payload,
                 timeout=httpx.Timeout(90.0),
             ) as resp:
+                if resp.status_code != 200:
+                    body = (await resp.aread())[:200]
+                    print(f"[CORVUS Router] Stream HTTP {resp.status_code}: {body!r}")
+                    return
                 async for line in resp.aiter_lines():
                     if not line:
                         continue
@@ -291,7 +301,7 @@ class AIRouter:
             return resp.choices[0].message.content or ""
         except Exception as e:
             print(f"[CORVUS Router] OpenAI chat error: {e}")
-            return f"Cloud backend error, sir. {str(e)[:80]}"
+            return f"Cloud backend error. {str(e)[:80]}"
 
     async def _openai_vision(self, frame_b64: str, prompt: str) -> str:
         try:

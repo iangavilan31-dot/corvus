@@ -260,11 +260,11 @@ class PostureMonitor:
 
         checks = [
             ("posture_poor", s.score < 50,
-             "Sir, your posture is poor. Please sit up straight."),
+             "your posture is poor. Please sit up straight."),
             ("low_blink",    s.blink_rate < 8,
              f"Eye strain warning. Blink rate is {s.blink_rate:.0f}/min. Try the 20-20-20 rule."),
             ("fatigue",      s.fatigue_label == "FATIGUED",
-             "Fatigue detected. I recommend a short break, sir."),
+             "Fatigue detected. I recommend a short break."),
         ]
 
         for key, condition, message in checks:

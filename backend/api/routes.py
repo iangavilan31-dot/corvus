@@ -767,7 +767,7 @@ async def homework_run():
         return JSONResponse({"ok": False, "error": "Homework agent is already running."})
     # Fire and forget — progress is logged; poll /homework/status to watch
     asyncio.create_task(_run_homework_bg())
-    return JSONResponse({"ok": True, "message": "Homework agent started, sir."})
+    return JSONResponse({"ok": True, "message": "Homework agent started."})
 
 
 async def _run_homework_bg():

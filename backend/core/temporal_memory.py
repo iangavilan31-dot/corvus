@@ -233,7 +233,7 @@ class TemporalMemory:
         ).fetchone()
         count = rows[0] if rows else 0
         return Pattern(
-            description=f"You've had {count} fatigue alerts after 11 PM this month. Quality degrades significantly at this hour, sir.",
+            description=f"You've had {count} fatigue alerts after 11 PM this month. Quality degrades significantly at this hour.",
             confidence=0.85,
             evidence_count=count,
             last_seen=time.time(),

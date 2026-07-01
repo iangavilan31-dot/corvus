@@ -299,7 +299,7 @@ class PhysicalStudyMode:
     async def provide_study_help(self, question: str, context_text: str = '') -> str:
         """Answer a study question in context of current packet."""
         if not self._llm_fn:
-            return "LLM not available for study assistance, sir."
+            return "LLM not available for study assistance."
 
         subject = 'unknown'
         if self._session and self._session.current_packet:
@@ -320,7 +320,7 @@ class PhysicalStudyMode:
         try:
             return await self._llm_fn(prompt)
         except Exception as e:
-            return f"Could not get study help, sir: {e}"
+            return f"Could not get study help: {e}"
 
     def update_packet_completion(self, pct: float):
         """Called when user reports or CORVUS estimates progress."""

@@ -153,7 +153,7 @@ class CORVUSBrain:
                 if result.success:
                     self._add_neural_node(action_req.action_type, 'activity')
                     return result.output or result.description
-                return f"Action failed, sir: {result.error}"
+                return f"Action failed: {result.error}"
         except Exception as e:
             print(f"[CORVUS Brain] Action classifier error: {e}")
 
@@ -185,7 +185,7 @@ class CORVUSBrain:
                 if result.requires_confirmation or result.success:
                     yield result.output or result.description
                     return
-                yield f"Action failed, sir: {result.error}"
+                yield f"Action failed: {result.error}"
                 return
         except Exception:
             pass
@@ -207,16 +207,16 @@ class CORVUSBrain:
         if not path:
             from .file_ops import file_ops
             current = str(file_ops.workspace) if file_ops.workspace else "not set"
-            return f"Current workspace: {current}. Say 'set workspace to [path]' to change it, sir."
+            return f"Current workspace: {current}. Say 'set workspace to [path]' to change it."
         try:
             from .file_ops import file_ops
             file_ops.set_workspace(path)
             files = file_ops.list_files()
             proj = file_ops.detect_project_type()
-            return (f"Workspace set to {path}, sir. "
+            return (f"Workspace set to {path}. "
                     f"Detected {proj} project with {len(files)} editable files.")
         except Exception as e:
-            return f"Could not set workspace, sir: {str(e)[:80]}"
+            return f"Could not set workspace: {str(e)[:80]}"
 
     async def _handle_coding_intent(
         self,
@@ -242,7 +242,7 @@ class CORVUSBrain:
                 # This is fire-and-forget so we can't return, but the WS handler will pick it up
 
             await boost.request_boost(boost_reason, on_approved=_run_after_boost)
-            return "Pending your approval, sir. Cloud boost will significantly improve this result."
+            return "Pending your approval. Cloud boost will significantly improve this result."
 
         if intent == "build":
             project_name = "new_project"

@@ -456,33 +456,33 @@ async def _try_local_dispatch(text: str) -> bool:
     # Browser navigation
     if _NAV_BACK_RE.search(t) and not _WIN_RESTORE_RE.search(t):
         _hotkey("alt", "left")
-        await _send_response("[CORVUS]", "Going back, sir.")
+        await _send_response("[CORVUS]", "Going back.")
         return True
     if _NAV_FWD_RE.search(t):
         _hotkey("alt", "right")
-        await _send_response("[CORVUS]", "Going forward, sir.")
+        await _send_response("[CORVUS]", "Going forward.")
         return True
     if _NAV_REFRESH_RE.search(t):
         _hotkey("ctrl", "r")
-        await _send_response("[CORVUS]", "Page refreshed, sir.")
+        await _send_response("[CORVUS]", "Page refreshed.")
         return True
     if _NAV_NEW_TAB_RE.search(t):
         _hotkey("ctrl", "t")
-        await _send_response("[CORVUS]", "New tab opened, sir.")
+        await _send_response("[CORVUS]", "New tab opened.")
         return True
     if _NAV_CLOSE_TAB_RE.search(t):
         _hotkey("ctrl", "w")
-        await _send_response("[CORVUS]", "Tab closed, sir.")
+        await _send_response("[CORVUS]", "Tab closed.")
         return True
 
     # Tab switching
     if _TAB_NEXT_RE.search(t):
         _hotkey("ctrl", "tab")
-        await _send_response("[CORVUS]", "Next tab, sir.")
+        await _send_response("[CORVUS]", "Next tab.")
         return True
     if _TAB_PREV_RE.search(t):
         _hotkey("ctrl", "shift", "tab")
-        await _send_response("[CORVUS]", "Previous tab, sir.")
+        await _send_response("[CORVUS]", "Previous tab.")
         return True
     m = _TAB_NUM_RE.search(t)
     if m:
@@ -491,7 +491,7 @@ async def _try_local_dispatch(text: str) -> bool:
             _hotkey("ctrl", str(n))
         elif n == 9:
             _hotkey("ctrl", "9")
-        await _send_response("[CORVUS]", f"Switched to tab {n}, sir.")
+        await _send_response("[CORVUS]", f"Switched to tab {n}.")
         return True
 
     # Volume
@@ -502,7 +502,7 @@ async def _try_local_dispatch(text: str) -> bool:
                 pyautogui.press("volumeup")
         except Exception:
             pass
-        await _send_response("[CORVUS]", "Volume up, sir.")
+        await _send_response("[CORVUS]", "Volume up.")
         return True
     if _VOL_DOWN_RE.search(t):
         try:
@@ -511,7 +511,7 @@ async def _try_local_dispatch(text: str) -> bool:
                 pyautogui.press("volumedown")
         except Exception:
             pass
-        await _send_response("[CORVUS]", "Volume down, sir.")
+        await _send_response("[CORVUS]", "Volume down.")
         return True
     if _VOL_MUTE_RE.search(t):
         try:
@@ -519,25 +519,25 @@ async def _try_local_dispatch(text: str) -> bool:
             pyautogui.press("volumemute")
         except Exception:
             pass
-        await _send_response("[CORVUS]", "Mute toggled, sir.")
+        await _send_response("[CORVUS]", "Mute toggled.")
         return True
 
     # Window management
     if _WIN_MIN_RE.search(t):
         _hotkey("win", "down")
-        await _send_response("[CORVUS]", "Window minimized, sir.")
+        await _send_response("[CORVUS]", "Window minimized.")
         return True
     if _WIN_MAX_RE.search(t):
         _hotkey("win", "up")
-        await _send_response("[CORVUS]", "Window maximized, sir.")
+        await _send_response("[CORVUS]", "Window maximized.")
         return True
     if _WIN_RESTORE_RE.search(t):
         _hotkey("win", "down")
-        await _send_response("[CORVUS]", "Window restored, sir.")
+        await _send_response("[CORVUS]", "Window restored.")
         return True
     if _WIN_CLOSE_RE.search(t):
         _hotkey("alt", "f4")
-        await _send_response("[CORVUS]", "Window closed, sir.")
+        await _send_response("[CORVUS]", "Window closed.")
         return True
 
     # Scroll
@@ -547,7 +547,7 @@ async def _try_local_dispatch(text: str) -> bool:
             pyautogui.scroll(10)
         except Exception:
             pass
-        await _send_response("[CORVUS]", "Scrolled up, sir.")
+        await _send_response("[CORVUS]", "Scrolled up.")
         return True
     if _SCROLL_DOWN_RE.search(t):
         try:
@@ -555,35 +555,35 @@ async def _try_local_dispatch(text: str) -> bool:
             pyautogui.scroll(-10)
         except Exception:
             pass
-        await _send_response("[CORVUS]", "Scrolled down, sir.")
+        await _send_response("[CORVUS]", "Scrolled down.")
         return True
 
     # Clipboard
     if _COPY_RE.search(t):
         _hotkey("ctrl", "c")
-        await _send_response("[CORVUS]", "Copied, sir.")
+        await _send_response("[CORVUS]", "Copied.")
         return True
     if _PASTE_RE.search(t):
         _hotkey("ctrl", "v")
-        await _send_response("[CORVUS]", "Pasted, sir.")
+        await _send_response("[CORVUS]", "Pasted.")
         return True
     if _UNDO_RE.search(t):
         _hotkey("ctrl", "z")
-        await _send_response("[CORVUS]", "Undone, sir.")
+        await _send_response("[CORVUS]", "Undone.")
         return True
     if _SELECT_ALL_RE.search(t):
         _hotkey("ctrl", "a")
-        await _send_response("[CORVUS]", "All selected, sir.")
+        await _send_response("[CORVUS]", "All selected.")
         return True
     if _SAVE_FILE_RE.search(t):
         _hotkey("ctrl", "s")
-        await _send_response("[CORVUS]", "Saved, sir.")
+        await _send_response("[CORVUS]", "Saved.")
         return True
 
     # System
     if _LOCK_SCREEN_RE.search(t):
         _hotkey("win", "l")
-        await _send_response("[CORVUS]", "Screen locked, sir.")
+        await _send_response("[CORVUS]", "Screen locked.")
         return True
 
     # YouTube search
@@ -592,7 +592,7 @@ async def _try_local_dispatch(text: str) -> bool:
         if query:
             yt_url = f"https://www.youtube.com/results?search_query={query.replace(' ', '+')}"
             asyncio.create_task(_open_url(yt_url))
-            await _send_response("[CORVUS]", f"Searching YouTube for '{query}', sir.")
+            await _send_response("[CORVUS]", f"Searching YouTube for '{query}'.")
             return True
         # Fall through to browser_agent if we couldn't extract a clean query
 
@@ -608,7 +608,7 @@ async def _try_local_dispatch(text: str) -> bool:
         if not url.startswith("http"):
             url = "https://" + url
         asyncio.create_task(_open_url(url))
-        await _send_response("[CORVUS]", f"Opening {url}, sir.")
+        await _send_response("[CORVUS]", f"Opening {url}.")
         return True
 
     # Web search
@@ -616,7 +616,7 @@ async def _try_local_dispatch(text: str) -> bool:
     if m:
         query = m.group(2).strip()
         asyncio.create_task(_open_url(f"https://www.google.com/search?q={query.replace(' ', '+')}"))
-        await _send_response("[CORVUS]", f"Searching for '{query}', sir.")
+        await _send_response("[CORVUS]", f"Searching for '{query}'.")
         return True
 
     return False
@@ -647,7 +647,7 @@ async def _focus_pointed_window():
     Releases all resources before returning. Safe to call concurrently with
     anything else (it does no blocking I/O outside the win32 call).
     """
-    msg_fail = "Hand not visible, sir — point at the window first."
+    msg_fail = "Hand not visible — point at the window first."
     try:
         from core.vision import vision
         latest = vision.latest_gestures or []
@@ -697,7 +697,7 @@ async def _focus_pointed_window():
             py = int(sy * screen_h)
             hwnd = win32gui.WindowFromPoint((px, py))
             if not hwnd:
-                await _send_response("[CORVUS]", "Nothing at that location, sir.")
+                await _send_response("[CORVUS]", "Nothing at that location.")
                 return
             # Walk up to top-level window
             root = win32gui.GetAncestor(hwnd, 2)  # GA_ROOT = 2
@@ -711,12 +711,12 @@ async def _focus_pointed_window():
             except Exception:
                 win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
                 win32gui.BringWindowToTop(hwnd)
-            msg = f"Focused {title[:60]}, sir."
+            msg = f"Focused {title[:60]}."
             await _send_response("[CORVUS]", msg)
             await _tts(msg)
             return
         except ImportError:
-            await _send_response("[CORVUS]", "Pointing requires pywin32, sir.")
+            await _send_response("[CORVUS]", "Pointing requires pywin32.")
             return
     except Exception as e:
         print(f"[CORVUS] Pointing error: {e}")
@@ -769,7 +769,7 @@ async def _focus_window(needle: str):
         print(f"[CORVUS] Focus error: {e}")
 
     if matched_title:
-        msg = f"Focused {matched_title[:60]}, sir."
+        msg = f"Focused {matched_title[:60]}."
         await _send_response("[CORVUS]", msg)
         await _tts(msg)
         return
@@ -782,14 +782,14 @@ async def _focus_window(needle: str):
                 title = (await p.title()).lower()
                 if needle in title or needle in p.url.lower():
                     await p.bring_to_front()
-                    msg = f"Switched to {title[:60]}, sir."
+                    msg = f"Switched to {title[:60]}."
                     await _send_response("[CORVUS]", msg)
                     await _tts(msg)
                     return
     except Exception:
         pass
 
-    msg = f"No window matching '{needle}' found, sir."
+    msg = f"No window matching '{needle}' found."
     await _send_response("[CORVUS]", msg)
     await _tts(msg)
 
@@ -948,7 +948,7 @@ async def _browser_agent(instruction: str, max_steps: int = 12):
     await manager.send_status("processing", "Browser agent starting...")
 
     if not browser_pilot.available:
-        reply = "Playwright not installed, sir. Run: pip install playwright && playwright install chromium"
+        reply = "Playwright not installed. Run: pip install playwright && playwright install chromium"
         await _send_response("[CORVUS]", reply)
         await _tts(reply)
         return
@@ -968,7 +968,7 @@ async def _browser_agent(instruction: str, max_steps: int = 12):
             if quick["action"] == "navigate":
                 await page.goto(quick["url"], wait_until="domcontentloaded", timeout=20000)
                 current_url = page.url
-                final_reply = f"Opening {quick['url'].replace('https://www.', '').replace('https://', '').rstrip('/')}, sir."
+                final_reply = f"Opening {quick['url'].replace('https://www.', '').replace('https://', '').rstrip('/')}."
                 log.append(f"navigated to {current_url}")
             elif quick["action"] == "search":
                 site = quick["site"]
@@ -989,7 +989,7 @@ async def _browser_agent(instruction: str, max_steps: int = 12):
                     url = f"https://www.google.com/search?q={q.replace(' ', '+')}+site%3A{site}.com"
                 await page.goto(url, wait_until="domcontentloaded", timeout=20000)
                 current_url = page.url
-                final_reply = f"Searching {site} for {q}, sir."
+                final_reply = f"Searching {site} for {q}."
                 log.append(f"searched {site} for {q}")
 
             # Broadcast screenshot
@@ -1038,7 +1038,7 @@ async def _browser_agent(instruction: str, max_steps: int = 12):
         print(f"[CORVUS Browser] step={step+1} action={action} data={act}")
 
         if action == "done":
-            final_reply = act.get("result", "Done, sir.")
+            final_reply = act.get("result", "Done.")
             break
 
         try:
@@ -1115,7 +1115,7 @@ async def _browser_agent(instruction: str, max_steps: int = 12):
             })
 
     if not final_reply:
-        final_reply = f"Browser task complete, sir. Current page: {current_url}"
+        final_reply = f"Browser task complete. Current page: {current_url}"
 
     await _send_response("[CORVUS]", final_reply)  # speaks internally
     await manager.send_status("idle")
@@ -1162,7 +1162,7 @@ async def _handle_transcript(text: str):
             await manager.broadcast({"type": "air_mouse_state", "data": air_mouse._state_dict()})
         except Exception:
             pass
-        await _send_response("[CORVUS]", "Action cancelled, sir.")
+        await _send_response("[CORVUS]", "Action cancelled.")
         return
 
     # Voice toggle — air mouse
@@ -1173,7 +1173,7 @@ async def _handle_transcript(text: str):
             await manager.broadcast({"type": "air_mouse_state", "data": air_mouse._state_dict()})
         except Exception:
             pass
-        await _send_response("[CORVUS]", "Spatial hand control enabled, sir. Raise your hand to begin.")
+        await _send_response("[CORVUS]", "Spatial hand control enabled. Raise your hand to begin.")
         return
     if _AIR_MOUSE_OFF_RE.search(text):
         try:
@@ -1182,7 +1182,7 @@ async def _handle_transcript(text: str):
             await manager.broadcast({"type": "air_mouse_state", "data": air_mouse._state_dict()})
         except Exception:
             pass
-        await _send_response("[CORVUS]", "Spatial hand control disabled, sir.")
+        await _send_response("[CORVUS]", "Spatial hand control disabled.")
         return
 
     # Shh / quiet / stop talking
@@ -1205,19 +1205,19 @@ async def _handle_transcript(text: str):
         except Exception:
             pass
         await manager.broadcast({"type": "voice_mode", "data": {"silenced": False}})
-        await _send_response("[CORVUS]", "Voice restored, sir.")
+        await _send_response("[CORVUS]", "Voice restored.")
         return
 
     # Voice toggle — hand tracking HUD
     if _HAND_TRACK_OFF_RE.search(text):
         vision.hand_tracking_hud = False
         await manager.broadcast({"type": "hand_tracking_hud", "data": {"enabled": False}})
-        await _send_response("[CORVUS]", "Hand tracking overlay disabled, sir.")
+        await _send_response("[CORVUS]", "Hand tracking overlay disabled.")
         return
     if _HAND_TRACK_ON_RE.search(text):
         vision.hand_tracking_hud = True
         await manager.broadcast({"type": "hand_tracking_hud", "data": {"enabled": True}})
-        await _send_response("[CORVUS]", "Hand tracking overlay enabled, sir.")
+        await _send_response("[CORVUS]", "Hand tracking overlay enabled.")
         return
 
     # Voice — Pointing ("open this tab", "focus that window")
@@ -1241,11 +1241,11 @@ async def _handle_transcript(text: str):
             )
             result = await app_controller.open_app(req)
             msg = (result.output if result.success
-                   else (result.error or f"Could not open {app_key}, sir."))
+                   else (result.error or f"Could not open {app_key}."))
             await _send_response("[CORVUS]", msg)
             await _tts(msg)
         except Exception as e:
-            await _send_response("[CORVUS]", f"App launch failed, sir: {e}")
+            await _send_response("[CORVUS]", f"App launch failed: {e}")
         return
 
     # Voice — Window/tab focus ("switch to Spotify", "show me the YouTube tab")
@@ -1264,21 +1264,21 @@ async def _handle_transcript(text: str):
     if _THINKING_ON_RE.search(text):
         await manager.broadcast({"type": "brain_open", "data": {}})
         await manager.broadcast({"type": "brain_thinking", "data": {"active": True}})
-        await _send_response("[CORVUS]", "Showing my thinking, sir.")
+        await _send_response("[CORVUS]", "Showing my thinking.")
         return
     if _THINKING_OFF_RE.search(text):
         await manager.broadcast({"type": "brain_thinking", "data": {"active": False}})
-        await _send_response("[CORVUS]", "Thinking visualization off, sir.")
+        await _send_response("[CORVUS]", "Thinking visualization off.")
         return
 
     # Voice — Obsidian Brain open/close
     if _BRAIN_OPEN_RE.search(text):
         await manager.broadcast({"type": "brain_open", "data": {}})
-        await _send_response("[CORVUS]", "Initializing neural memory visualization, sir.")
+        await _send_response("[CORVUS]", "Initializing neural memory visualization.")
         return
     if _BRAIN_CLOSE_RE.search(text):
         await manager.broadcast({"type": "brain_close", "data": {}})
-        await _send_response("[CORVUS]", "Neural brain dismissed, sir.")
+        await _send_response("[CORVUS]", "Neural brain dismissed.")
         return
 
     # Silently feed transcript into writing style engine (background, no await chain)
@@ -1300,7 +1300,7 @@ async def _handle_transcript(text: str):
         return
     elif intercept == 'cancel':
         authority.cancel()
-        await _send_response("[CORVUS]", "Action cancelled, sir.")
+        await _send_response("[CORVUS]", "Action cancelled.")
         await manager.broadcast({"type": "action_cancelled", "data": {}})
         return
 
@@ -1321,7 +1321,7 @@ async def _handle_transcript(text: str):
 
     # Emergency mode — skip LLM, tell user to wait
     if perf_governor.is_emergency:
-        await _send_response(text, "System under heavy load — pausing AI inference. Please wait a moment, sir.")
+        await _send_response(text, "System under heavy load — pausing AI inference. Please wait a moment.")
         return
 
     # Detect rejection of last design change
@@ -1354,7 +1354,7 @@ async def _handle_transcript(text: str):
     if note_match:
         note_text = text[note_match.start(1):].strip()
         asyncio.create_task(_quick_obsidian_capture(note_text))
-        await _send_response("[CORVUS]", f"Noted, sir. Saved to Obsidian.")
+        await _send_response("[CORVUS]", f"Noted. Saved to Obsidian.")
         return
 
     # ── Color picker ─────────────────────────────────────────────────────────
@@ -1363,7 +1363,7 @@ async def _handle_transcript(text: str):
         if frame:
             asyncio.create_task(_identify_color(frame))
         else:
-            await _send_response("[CORVUS]", "No camera frame available, sir.")
+            await _send_response("[CORVUS]", "No camera frame available.")
         return
 
     # ── Second Brain search ───────────────────────────────────────────────────
@@ -1628,7 +1628,7 @@ async def _second_brain_search(query: str):
 async def _replay_workflow(name: str):
     """Replay a saved workflow."""
     await manager.send_status("processing", f"Replaying: {name}...")
-    await _send_response("[CORVUS]", f"Replaying workflow '{name}', sir.")
+    await _send_response("[CORVUS]", f"Replaying workflow '{name}'.")
     result = await workflow_recorder.replay(name)
     await manager.broadcast({"type": "workflow_result", "data": result})
     if result['success']:
@@ -1722,13 +1722,16 @@ async def _stream_response(user_input: str, augmented: str, pointer_element=None
 
     except Exception as e:
         print(f"[CORVUS WS] Stream error: {e}")
-        if not full_reply:
-            full_reply = "Sorry, I encountered an error processing that, sir."
-            await manager.broadcast({
-                "type": "response",
-                "data": {"id": msg_id, "role": "corvus", "content": full_reply,
-                         "timestamp": datetime.now().isoformat()},
-            })
+
+    # No sentences at all (LLM error or empty stream) — never leave the user
+    # staring at "Thinking..." with no answer.
+    if not full_reply:
+        full_reply = "I hit a snag processing that. Try again in a moment."
+        await manager.broadcast({
+            "type": "response",
+            "data": {"id": msg_id, "role": "corvus", "content": full_reply,
+                     "timestamp": datetime.now().isoformat()},
+        })
 
     # Signal TTS worker to finish and wait for it
     await tts_queue.put(None)
@@ -1801,7 +1804,7 @@ async def _on_boost_request(reason: str):
     # CORVUS speaks the request
     try:
         audio_bytes = await _tts(
-            f"This task would benefit from cloud boost, sir. {reason}. Shall I proceed?"
+            f"This task would benefit from cloud boost. {reason}. Shall I proceed?"
         )
         if audio_bytes:
             await manager.broadcast({
@@ -1826,7 +1829,7 @@ async def _on_boost_activate(seconds: int):
     })
     await _log_activity("system", f"Cloud boost active — {minutes} minutes remaining")
     try:
-        audio_bytes = await _tts(f"Cloud boost active, sir. You have {minutes} minutes.")
+        audio_bytes = await _tts(f"Cloud boost active. You have {minutes} minutes.")
         if audio_bytes:
             await manager.broadcast({
                 "type": "response",
@@ -1849,14 +1852,14 @@ async def _on_boost_warning(seconds: int):
     })
     await _log_activity("system", "Cloud boost expiring in 1 minute")
     try:
-        audio_bytes = await _tts("Cloud boost ending in one minute, sir.")
+        audio_bytes = await _tts("Cloud boost ending in one minute.")
         if audio_bytes:
             await manager.broadcast({
                 "type": "response",
                 "data": {
                     "id": "boost-warning",
                     "role": "corvus",
-                    "content": "Cloud boost ending in one minute, sir.",
+                    "content": "Cloud boost ending in one minute.",
                     "timestamp": datetime.now().isoformat(),
                 },
             })
@@ -1869,14 +1872,14 @@ async def _on_boost_expire():
     await manager.broadcast({"type": "cloud_boost_expired", "data": {}})
     await _log_activity("system", "Cloud boost expired — local AI restored")
     try:
-        audio_bytes = await _tts("Cloud boost session has ended, sir. Returning to local processing.")
+        audio_bytes = await _tts("Cloud boost session has ended. Returning to local processing.")
         if audio_bytes:
             await manager.broadcast({
                 "type": "response",
                 "data": {
                     "id": "boost-expired",
                     "role": "corvus",
-                    "content": "Cloud boost expired. Back to local AI, sir.",
+                    "content": "Cloud boost expired. Back to local AI.",
                     "timestamp": datetime.now().isoformat(),
                 },
             })
@@ -2159,7 +2162,7 @@ def start_subsystems():
         await manager.broadcast({"type": "action_timeout", "data": {}})
         await _log_activity("system", "Action confirmation timed out — cancelled")
         try:
-            audio_bytes = await _tts("Action timed out, sir. Cancelled.")
+            audio_bytes = await _tts("Action timed out. Cancelled.")
             if audio_bytes:
                 await manager.broadcast({
                     "type": "response",
@@ -2203,14 +2206,14 @@ def start_subsystems():
         await manager.broadcast({"type": "study_mode_enter", "data": data})
         await _log_activity("system", "CORVUS: Physical study mode activated")
         try:
-            audio_bytes = await _tts("Physical study mode active, sir. I'll assist quietly.")
+            audio_bytes = await _tts("Physical study mode active. I'll assist quietly.")
             if audio_bytes:
                 await manager.broadcast({
                     "type": "response",
                     "data": {
                         "id": f"study-enter-{int(time.time())}",
                         "role": "corvus",
-                        "content": "Physical study mode active, sir.",
+                        "content": "Physical study mode active.",
                         "timestamp": datetime.now().isoformat(),
                         },
                 })
@@ -2273,7 +2276,7 @@ def start_subsystems():
         })
         await _log_activity("analysis", f"Video notes captured: {note.title[:60]}")
         try:
-            audio_bytes = await _tts(f"I've captured notes from '{note.title[:40]}', sir.")
+            audio_bytes = await _tts(f"I've captured notes from '{note.title[:40]}'.")
             if audio_bytes:
                 await manager.broadcast({
                     "type": "response",
@@ -2623,7 +2626,7 @@ async def _dispatch_message(ws: WebSocket, msg_type: str, data: dict):
                 },
             })
             await _log_activity("system", f"Meeting started: {meeting.state.title}")
-            reply = f"Meeting recording started, sir. I'll transcribe and summarise every two minutes."
+            reply = f"Meeting recording started. I'll transcribe and summarise every two minutes."
             await _send_response("meeting start", reply)
         else:
             await _log_activity("system", "Meeting assistant unavailable — sounddevice/whisper not installed")
@@ -2635,7 +2638,7 @@ async def _dispatch_message(ws: WebSocket, msg_type: str, data: dict):
             "data": {"active": False, "obsidian_path": note_path},
         })
         await _log_activity("system", "Meeting ended — notes saved")
-        reply = f"Meeting ended. Notes saved to Obsidian, sir."
+        reply = f"Meeting ended. Notes saved to Obsidian."
         await _send_response("meeting stop", reply)
 
     # ── Writing Style ─────────────────────────────────────────────────
@@ -2809,7 +2812,7 @@ async def _dispatch_message(ws: WebSocket, msg_type: str, data: dict):
 
     elif msg_type == "action_cancel":
         authority.cancel()
-        await _send_response("[CORVUS]", "Action cancelled, sir.")
+        await _send_response("[CORVUS]", "Action cancelled.")
         await manager.broadcast({"type": "action_cancelled", "data": {}})
 
     # ── Gesture Learner ────────────────────────────────────────────────
@@ -3266,7 +3269,7 @@ async def _dispatch_message(ws: WebSocket, msg_type: str, data: dict):
         monitor_idx = int(data.get("monitor", 0))
         air_mouse.start_calibration(monitor_idx)
         await manager.broadcast({"type": "air_mouse_state", "data": air_mouse._state_dict()})
-        await _send_response("[CORVUS]", f"Calibration started for monitor {monitor_idx}. Point at the top-left corner and pinch, sir.")
+        await _send_response("[CORVUS]", f"Calibration started for monitor {monitor_idx}. Point at the top-left corner and pinch.")
 
     elif msg_type == "air_mouse_cancel":
         from core.air_mouse import air_mouse

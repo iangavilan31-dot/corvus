@@ -61,7 +61,7 @@ class ProactiveAlerts:
             mins = int(session_minutes % 60)
             duration = f"{hours}h {mins}m" if hours else f"{mins} minutes"
             await self._fire(
-                f"You've been working for {duration}, sir. A short break would be advisable.",
+                f"You've been working for {duration}. A short break would be advisable.",
                 AlertLevel.MEDIUM,
                 "break_reminder",
                 cooldown_minutes=self._break_interval_minutes,
@@ -71,7 +71,7 @@ class ProactiveAlerts:
         # ── Late night alert (midnight – 4 AM)
         if 0 <= now.hour < 4:
             await self._fire(
-                f"It's {now.strftime('%I:%M %p')}, sir. You may want to consider rest.",
+                f"It's {now.strftime('%I:%M %p')}. You may want to consider rest.",
                 AlertLevel.LOW,
                 f"late_night_{now.strftime('%Y%m%d')}",
                 one_time=True,
@@ -82,7 +82,7 @@ class ProactiveAlerts:
             key = f"inactivity_{int(inactivity_minutes // 15)}"
             if key not in self._fired:
                 await self._fire(
-                    f"No activity detected for {int(inactivity_minutes)} minutes. Standing by, sir.",
+                    f"No activity detected for {int(inactivity_minutes)} minutes. Standing by.",
                     AlertLevel.LOW,
                     key,
                     one_time=True,
@@ -91,7 +91,7 @@ class ProactiveAlerts:
         # ── Deep work milestone (2h continuous)
         if session_minutes >= 120:
             await self._fire(
-                "Two hours of continuous work logged, sir. Exceptional focus.",
+                "Two hours of continuous work logged. Exceptional focus.",
                 AlertLevel.LOW,
                 "deep_work_2h",
                 one_time=True,
@@ -100,7 +100,7 @@ class ProactiveAlerts:
         # ── Session milestone (4h)
         if session_minutes >= 240:
             await self._fire(
-                "Four-hour session, sir. Hydration and a proper break are recommended.",
+                "Four-hour session. Hydration and a proper break are recommended.",
                 AlertLevel.MEDIUM,
                 "session_4h",
                 one_time=True,
