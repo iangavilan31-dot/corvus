@@ -3437,7 +3437,33 @@ async def _dispatch_safe(ws: WebSocket, msg_type: str, data: dict):
         print(f"[CORVUS WS] Handler error ({msg_type}): {e}")
 
 
+_PRIVATE_HOST = re.compile(
+    r'^(localhost|127\.\d+\.\d+\.\d+|\[?::1\]?|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|'
+    r'172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$'
+)
+
+
+def _origin_allowed(ws: WebSocket) -> bool:
+    """Browsers can open WebSockets to localhost from ANY website — CORS does
+    not apply to WS. This hub drives the terminal/file/browser executors, so
+    a browser connection must come from a local or LAN-private origin.
+    Non-browser clients (no Origin header) are local tools — allowed."""
+    origin = ws.headers.get("origin", "")
+    if not origin:
+        return True
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(origin).hostname or "").lower()
+        return bool(_PRIVATE_HOST.match(host))
+    except Exception:
+        return False
+
+
 async def handle_websocket(ws: WebSocket):
+    if not _origin_allowed(ws):
+        print(f"[CORVUS WS] REFUSED foreign origin: {ws.headers.get('origin')!r}")
+        await ws.close(code=4403)
+        return
     await manager.connect(ws)
     await vault.log_system_event("CORVUS UI connected")
     await manager.send_status("idle", "CORVUS online")

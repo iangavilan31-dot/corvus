@@ -375,9 +375,16 @@ export function openMemoryAtHand(): boolean {
     )
   }
   if (!bestPt) return false                     // reticle wasn't over a dot
-  const m2 = makeObj('memory', bestPt)
+  bloomMemoryCard(bestK, bestPt)
+  return true
+}
+
+// Bloom a memory node open into its readable card — shared by voice-aim
+// ("open"), hand pluck, and mouse click. Fetches the REAL note body.
+export function bloomMemoryCard(idx: number, at: THREE.Vector3): void {
+  const m2 = makeObj('memory', at)
   m2.grab = 'free'                                // opens in place, floating
-  const mem = MEMORIES && bestK >= 0 && bestK < MEMORIES.length ? MEMORIES[bestK] : null
+  const mem = MEMORIES && idx >= 0 && idx < MEMORIES.length ? MEMORIES[idx] : null
   if (mem) { m2.label = mem.label; m2.memId = mem.id }
   objects.push(m2)
   listeners.forEach(l => l())
@@ -392,7 +399,6 @@ export function openMemoryAtHand(): boolean {
       listeners.forEach(l => l())
     }).catch(() => { m2.memLoading = false })
   }
-  return true
 }
 
 export function dismissLastSpatial() {
@@ -713,6 +719,10 @@ function Brain({ o }: { o: SObj }) {
       o.quat.slerp(target, Math.min(1, dt * 2.6))
       const want = Math.min(o.spotBase * 1.45, 20)
       o.scale += (want - o.scale) * Math.min(1, dt * 2.6)
+    } else if (spot && (o.grab !== 'free' || getSpatialMode() !== 'free')) {
+      // User took over (grab/stretch/rotate) mid-spotlight — their size is
+      // now the truth; never snap back to the pre-spotlight scale.
+      o.spotBase = undefined
     } else if (!spot && o.spotBase !== undefined) {
       o.scale += (o.spotBase - o.scale) * Math.min(1, dt * 2.6)
       if (Math.abs(o.scale - o.spotBase) < 0.02) { o.scale = o.spotBase; o.spotBase = undefined }
@@ -728,6 +738,17 @@ function Brain({ o }: { o: SObj }) {
           setHoverIdx(idx >= 0 && MEMORIES && idx < MEMORIES.length ? idx : -1)
         }}
         onPointerOut={() => setHoverIdx(-1)}
+        onClick={(e) => {
+          const idx = e.index ?? -1
+          if (idx < 0 || !MEMORIES || idx >= MEMORIES.length) return
+          e.stopPropagation()
+          // local node position → world space (respect grab/stretch/rotate)
+          const world = new THREE.Vector3(
+            BRAIN_POS_CACHE[idx*3], BRAIN_POS_CACHE[idx*3+1], BRAIN_POS_CACHE[idx*3+2],
+          ).multiplyScalar(o.scale).applyQuaternion(o.quat).add(o.pos)
+          bloomMemoryCard(idx, world)
+          setHoverIdx(-1)
+        }}
       />
       {hoverMem && hoverPos && hoverCat && (
         <Html position={hoverPos} center style={{ pointerEvents: 'none' }} zIndexRange={[40, 0]}>
@@ -749,7 +770,7 @@ function Brain({ o }: { o: SObj }) {
               marginTop: 3, fontFamily: "'Share Tech Mono', monospace",
               fontSize: 8, letterSpacing: 2, textTransform: 'uppercase',
               color: hoverCat.color, opacity: 0.85,
-            }}>{hoverCat.key} · open: aim + say “open”</div>
+            }}>{hoverCat.key} · click to open</div>
           </div>
         </Html>
       )}
