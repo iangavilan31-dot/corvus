@@ -14,6 +14,7 @@ Set CORVUS_MOBILE_TOKEN env var, or leave blank to skip auth (LAN only).
 import base64
 import io
 import os
+import tempfile
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -55,7 +56,7 @@ async def status():
     return {
         "status": "online",
         "corvus": "CORVUS Mobile Capture API",
-        "vault_connected": vault is not None,
+        "vault_connected": vault.vault.exists(),
         "timestamp": datetime.now().isoformat(),
     }
 
@@ -80,23 +81,26 @@ async def capture_note(
         md += f"\n**Tags:** {tags_str}\n"
 
     obsidian_path = None
-    if vault:
-        capture_dir = vault / "QuickCapture"
+    try:
+        capture_dir = vault.vault / "QuickCapture"
         capture_dir.mkdir(exist_ok=True)
         safe_title = "".join(c if c.isalnum() or c in " -_" else "_" for c in title)[:60]
         fname = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{safe_title}.md"
         (capture_dir / fname).write_text(md, encoding="utf-8")
         obsidian_path = str(capture_dir / fname)
+    except Exception as e:
+        print(f"[CORVUS Mobile] vault write failed: {e}")
 
     stored = False
     try:
         await memory.store(
             f"[Mobile {payload.source}] {title}: {payload.text}",
-            metadata={"type": "mobile_note", "source": payload.source, "date": timestamp},
+            "mobile_note",
+            metadata={"source": payload.source},
         )
-        stored = True
-    except Exception:
-        pass
+        stored = memory._ready
+    except Exception as e:
+        print(f"[CORVUS Mobile] memory store failed: {e}")
 
     return CaptureResponse(
         success=True,
@@ -119,13 +123,17 @@ async def capture_voice(
     _check_auth(x_corvus_token)
 
     audio_bytes = await file.read()
-    tmp_path = Path(f"/tmp/corvus_mobile_{uuid.uuid4().hex}.audio")
+    tmp_path = Path(tempfile.gettempdir()) / f"corvus_mobile_{uuid.uuid4().hex}.audio"
     tmp_path.write_bytes(audio_bytes)
 
     transcript = ""
     try:
-        from faster_whisper import WhisperModel
-        model = WhisperModel("tiny", device="cpu", compute_type="int8")
+        # Reuse the always-loaded live STT model instead of a cold load per request
+        from core.voice_in import voice_in
+        model = voice_in._whisper_model
+        if model is None:
+            from faster_whisper import WhisperModel
+            model = WhisperModel("tiny", device="cpu", compute_type="int8")
         segments, _ = model.transcribe(str(tmp_path), language="en")
         transcript = " ".join(seg.text for seg in segments).strip()
     except Exception as e:
@@ -154,16 +162,17 @@ async def capture_photo(
 
     description = context or "Photo captured from mobile"
     try:
-        from core.brain import brain
-        if hasattr(brain, "_vision_call") and brain._vision_call:
-            prompt = (
-                f"Describe this photo in detail for a personal knowledge base. "
-                f"Context: {context}. What's in it? Any text? Key observations?" if context
-                else "Describe this photo in detail for a personal knowledge base. What's in it? Any text? Key observations?"
-            )
-            description = await brain._vision_call(prompt, b64)
-    except Exception:
-        pass
+        from core.router import router
+        prompt = (
+            f"Describe this photo in detail for a personal knowledge base. "
+            f"Context: {context}. What's in it? Any text? Key observations?" if context
+            else "Describe this photo in detail for a personal knowledge base. What's in it? Any text? Key observations?"
+        )
+        result = await router.vision(b64, prompt)
+        if result:
+            description = result
+    except Exception as e:
+        print(f"[CORVUS Mobile] photo vision failed: {e}")
 
     title = f"Photo {datetime.now().strftime('%Y-%m-%d %H:%M')}"
     if context:
