@@ -119,15 +119,17 @@ export const BRAIN_CATEGORIES = [
   // The brain particles are one of the few sanctioned color spots — they
   // carry meaning (which category each memory belongs to). Warm + muted,
   // visibly distinct against the cinematic webcam. Chrome stays neutral.
+  // Every category is CHROMATIC (muted, not neon) — the two biggest buckets
+  // used to be near-grey, which made the whole vault read as a white cloud.
   { key: 'goals',    center: [ 0.0,  0.55,  0.45] as const, color: '#ffb070' },
-  { key: 'projects', center: [ 0.65, 0.18,  0.40] as const, color: '#ff9050' },
-  { key: 'people',   center: [-0.65, 0.18,  0.40] as const, color: '#f0a8a8' },
-  { key: 'coding',   center: [ 0.55, 0.05, -0.35] as const, color: '#a8d8b0' },
-  { key: 'ideas',    center: [ 0.0,  0.55, -0.40] as const, color: '#c8c0e8' },
-  { key: 'sessions', center: [ 0.0, -0.55, -0.40] as const, color: '#b8c8d4' },
-  { key: 'journal',  center: [ 0.0, -0.62,  0.10] as const, color: '#dadce0' },
-  { key: 'fitness',  center: [-0.55, 0.00, -0.35] as const, color: '#e8d490' },
-  { key: 'notes',    center: [ 0.0,  0.00,  0.05] as const, color: '#c8c8cc' },
+  { key: 'projects', center: [ 0.65, 0.18,  0.40] as const, color: '#ff8a50' },
+  { key: 'people',   center: [-0.65, 0.18,  0.40] as const, color: '#e89ab0' },
+  { key: 'coding',   center: [ 0.55, 0.05, -0.35] as const, color: '#7fd8a0' },
+  { key: 'ideas',    center: [ 0.0,  0.55, -0.40] as const, color: '#b8a4f0' },
+  { key: 'sessions', center: [ 0.0, -0.55, -0.40] as const, color: '#6fb8e8' },
+  { key: 'journal',  center: [ 0.0, -0.62,  0.10] as const, color: '#e8c878' },
+  { key: 'fitness',  center: [-0.55, 0.00, -0.35] as const, color: '#d8e878' },
+  { key: 'notes',    center: [ 0.0,  0.00,  0.05] as const, color: '#8fa0c8' },
 ] as const
 export type CategoryKey = typeof BRAIN_CATEGORIES[number]['key']
 const CAT_INDEX: Record<string, number> = Object.fromEntries(
@@ -172,18 +174,23 @@ function buildBrainLayout(memories: Memory[]): {
     ((x*x) + (y*y / 0.6) + (z*z / 0.72)) <= 1
 
   let p = 0
-  // Cluster each category around its lobe centre.
+  // Cluster each category around its lobe centre. Cluster RADIUS scales with
+  // bucket size — a 400-note category must occupy real volume, otherwise
+  // hundreds of additive particles stack into a blown-out white core.
   buckets.forEach((bucket, catIdx) => {
     const [cx, cy, cz] = BRAIN_CATEGORIES[catIdx].center
-    for (let i = 0; i < bucket.length; i++) {
-      // Tight cluster around lobe; jitter increases with index (later =
-      // farther from core), so important notes (sorted by weight) sit deeper.
+    const B = bucket.length
+    const R = Math.min(0.95, 0.34 + 0.5 * Math.sqrt(B / 300))
+    for (let i = 0; i < B; i++) {
+      // Important notes (sorted by weight) sit deeper; later ones fill the
+      // lobe's shell outward.
+      const fr = B > 1 ? i / (B - 1) : 0
+      const spread = R * (0.30 + 0.70 * Math.pow(fr, 0.6))
       let x = 0, y = 0, z = 0
       for (let t = 0; t < 18; t++) {
-        const spread = 0.35 + Math.min(i, 30) * 0.005
-        x = cx + (rnd() - 0.5) * spread * 1.6
-        y = cy + (rnd() - 0.5) * spread * 1.3
-        z = cz + (rnd() - 0.5) * spread * 1.4
+        x = cx + (rnd() - 0.5) * spread * 1.7
+        y = cy + (rnd() - 0.5) * spread * 1.35
+        z = cz + (rnd() - 0.5) * spread * 1.5
         if (insideBrain(x, y, z)) break
       }
       positions[p*3] = x; positions[p*3+1] = y; positions[p*3+2] = z
@@ -255,6 +262,9 @@ fetch('/api/brain/graph?limit=4000').then(r => r.json()).then(j => {
   for (let i = 0; i < MEMORIES.length; i++) arr[i] = 1
   BRAIN_HAS_MEM_CACHE = arr
   notifyMemories()
+  // Pre-build the real-data geometry now (idle time) so the user's first
+  // brain spawn is a pure cache hit — zero build work on the hot path.
+  buildBrainGeometry()
 }).catch(() => { MEMORIES = []; BRAIN_HAS_MEM_CACHE = new Float32Array(BRAIN_POS_CACHE.length / 3) })
 export function getMemories(): Memory[] { return MEMORIES || [] }
 
@@ -294,10 +304,10 @@ function makeObj(type: SpatialType, pos: THREE.Vector3): SObj {
 export function spawnSpatial(type: SpatialType): number {
   const h = getHand()
   const present = h.present > 0.4
-  const offset = objects.length * 0.7      // stagger so multi-spawns don't stack
+  const offset = objects.length * 2.4      // real clearance — objects are ~2 units wide
   const pos = present
     ? screenToWorld(h.ix, h.iy, h.depth)
-    : new THREE.Vector3(-2 + offset, 0.2, 1.2)
+    : new THREE.Vector3(-2.6 + offset, 0.2, 1.2)
   const o = makeObj(type, pos)
   objects.push(o)
   mode.kind = 'free'           // a fresh object NEVER inherits a leftover mode
@@ -309,7 +319,7 @@ export function spawnSpatial(type: SpatialType): number {
 export function spawnSim(kind: SimKind, label?: string): number {
   const h = getHand()
   const present = h.present > 0.4
-  const offset = objects.length * 0.7
+  const offset = objects.length * 2.4
   const pos = present
     ? screenToWorld(h.ix, h.iy, h.depth)
     : new THREE.Vector3(-1.6 + offset, 0.3, 1.0)
@@ -576,8 +586,8 @@ const BRAIN_VERT = /* glsl */`
     vec4 mv = modelViewMatrix * vec4(position,1.0);
     // Lighter, airier particles — memories still distinct but the whole brain
     // breathes more openly rather than feeling dense/heavy.
-    float sz = aSize * (3.4 + aHasMem * 4.0);
-    gl_PointSize = clamp(sz * (260.0 / max(-mv.z, 0.1)), 1.2, 13.0);
+    float sz = aSize * (2.6 + aHasMem * 3.0);
+    gl_PointSize = clamp(sz * (260.0 / max(-mv.z, 0.1)), 1.2, 10.0);
     gl_Position = projectionMatrix * mv;
   }
 `
@@ -592,11 +602,14 @@ const BRAIN_FRAG = /* glsl */`
     // memory-bearing nodes, gentle falloff for ambient ones.
     float glow = exp(-d * d * (3.4 - vMem * 0.6));
     float core = exp(-d * d * 16.0) * (0.6 + vMem * 0.8);   // hot centre
-    float s = glow * (0.55 + vMem * 0.45) + core;
+    // Alpha headroom: with ~3000 additive particles the dense center used to
+    // saturate to pure white — keep individual dots dim so HUE survives
+    // stacking (blue+blue = brighter blue, not white).
+    float s = glow * (0.16 + vMem * 0.16) + core * 0.42;
     if (s <= 0.004) discard;
-    float lift = (0.85 + vTw * 0.5) * (1.0 + vMem * 0.7);
+    float lift = (0.62 + vTw * 0.30) * (1.0 + vMem * 0.4);
     // memories pull slightly toward warm white at the core for richness
-    vec3 col = mix(vCol, vec3(1.0, 0.96, 0.88), core * vMem * 0.5);
+    vec3 col = mix(vCol, vec3(1.0, 0.96, 0.88), core * vMem * 0.25);
     float spotMatch = step(-0.5, uSpot) * step(0.5, 1.0 - abs(vCat - uSpot));
     float spotDim = (uSpot < -0.5) ? 1.0 : mix(0.12, 1.2, spotMatch);
     gl_FragColor = vec4(col, s * lift * spotDim);
@@ -804,72 +817,70 @@ function Memory({ o }: { o: SObj }) {
           fontFamily: "-apple-system, 'Inter', 'Segoe UI', system-ui, sans-serif",
           color: 'rgba(245,245,247,0.97)',
           background: 'rgba(12,12,14,0.9)',
-          border: '1px solid rgba(232,200,144,0.22)',
+          border: '1px solid rgba(232,200,144,0.20)',
           borderRadius: 10,
           backdropFilter: 'blur(18px)',
           boxShadow: '0 22px 70px rgba(0,0,0,0.6)',
           overflow: 'hidden',
           transformOrigin: 'bottom center',
-          animation: 'novaMemOpen .42s cubic-bezier(.2,.8,.2,1) both',
+          animation: 'novaMemOpen .5s cubic-bezier(.22,1,.36,1) both',
         }}>
-          <style>{`@keyframes novaMemOpen{0%{opacity:0;transform:scale(.5) translateY(20px)}100%{opacity:1;transform:scale(1) translateY(0)}}`}</style>
+          <style>{`@keyframes novaMemOpen{0%{opacity:0;transform:scale(.62) translateY(16px);filter:blur(6px)}100%{opacity:1;transform:scale(1) translateY(0);filter:blur(0)}}`}</style>
           {o.memDay && (
             <div style={{
               fontFamily: "'Share Tech Mono', ui-monospace, monospace",
-              fontSize: 9, letterSpacing: 2, textTransform: 'uppercase',
-              color: 'rgba(232,200,144,0.85)', padding: '10px 14px 0',
+              fontSize: 9, letterSpacing: 2.4, textTransform: 'uppercase',
+              color: 'rgba(232,200,144,0.85)', padding: '11px 16px 0',
             }}>{o.memDay}</div>
           )}
           <div style={{
-            fontSize: 15, fontWeight: 600, letterSpacing: 0.2,
-            padding: o.memDay ? '4px 14px 0' : '12px 14px 0',
+            fontSize: 15, fontWeight: 560, letterSpacing: 0.1, lineHeight: 1.3,
+            padding: o.memDay ? '5px 16px 0' : '13px 16px 0',
           }}>{o.label || 'memory'}</div>
           {o.memLoading ? (
-            <div style={{ fontSize: 11, opacity: 0.5, padding: '8px 14px 14px' }}>recalling…</div>
+            <div style={{ fontSize: 11, opacity: 0.5, padding: '8px 16px 14px' }}>recalling…</div>
           ) : o.memText ? (
             <div style={{
-              fontSize: 12, lineHeight: 1.55, fontWeight: 400,
-              color: 'rgba(228,228,232,0.92)', padding: '8px 14px 16px',
+              fontSize: 12, lineHeight: 1.6, fontWeight: 400,
+              color: 'rgba(228,228,232,0.88)', padding: '9px 16px 16px',
               maxHeight: 420, overflow: 'hidden', whiteSpace: 'pre-wrap',
               maskImage: 'linear-gradient(to bottom, #000 88%, transparent)',
               WebkitMaskImage: 'linear-gradient(to bottom, #000 88%, transparent)',
             }}>{o.memText.slice(0, 1400)}</div>
           ) : (
-            <div style={{ fontSize: 11, opacity: 0.45, padding: '8px 14px 14px' }}>(no content)</div>
+            <div style={{ fontSize: 11, opacity: 0.45, padding: '8px 16px 14px' }}>(no content)</div>
           )}
           {/* REAL connections — what this memory links to. Substance, not decor. */}
           {o.memConns && o.memConns.length > 0 && (
             <div style={{
               borderTop: '1px solid rgba(255,255,255,0.07)',
-              padding: '9px 14px 12px',
+              padding: '10px 16px 13px',
             }}>
               <div style={{
                 fontFamily: "'Share Tech Mono', ui-monospace, monospace",
-                fontSize: 8.5, letterSpacing: 2, textTransform: 'uppercase',
-                color: 'rgba(232,200,144,0.7)', marginBottom: 7,
+                fontSize: 8.5, letterSpacing: 2.4, textTransform: 'uppercase',
+                color: 'rgba(232,200,144,0.7)', marginBottom: 8,
               }}>RELATED MEMORIES{o.memConnCount ? ` · ${o.memConnCount}` : ''}</div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {o.memConns.slice(0, 5).map((c) => (
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                {o.memConns.slice(0, 5).map((c, ci) => (
                   <div key={c.id} style={{
-                    padding: '5px 8px',
-                    background: 'rgba(232,200,144,0.08)',
-                    border: '1px solid rgba(232,200,144,0.16)',
-                    borderRadius: 6,
+                    padding: '7px 0',
+                    borderTop: ci > 0 ? '1px solid rgba(255,255,255,0.05)' : 'none',
                   }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'baseline' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'baseline' }}>
                       <span style={{
-                        fontSize: 11, fontWeight: 500, color: 'rgba(240,232,216,0.95)',
+                        fontSize: 11.5, fontWeight: 500, color: 'rgba(240,236,226,0.95)',
                         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1,
                       }}>{c.title}</span>
                       {typeof c.score === 'number' && (
                         <span style={{
                           fontFamily: "'Share Tech Mono', monospace",
-                          fontSize: 9, color: 'rgba(232,200,144,0.85)',
+                          fontSize: 9, color: 'rgba(232,200,144,0.8)', flexShrink: 0,
                         }}>{Math.round(c.score * 100)}%</span>
                       )}
                     </div>
                     {c.reason && (
-                      <div style={{ fontSize: 9.5, color: 'rgba(200,200,206,0.6)', marginTop: 2 }}>{c.reason}</div>
+                      <div style={{ fontSize: 10, color: 'rgba(200,200,206,0.55)', marginTop: 2, lineHeight: 1.4 }}>{c.reason}</div>
                     )}
                   </div>
                 ))}
