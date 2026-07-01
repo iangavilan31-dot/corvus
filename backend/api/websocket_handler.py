@@ -17,7 +17,7 @@ from core.brain import brain, detect_intent
 from core.router import router
 from core.vision import vision
 from core.voice_in import voice_in
-from core.voice_out import speak, audio_to_base64
+from core.voice_out import speak
 from core.obsidian import vault
 from core.memory import memory
 from core.screen import screen
@@ -1002,10 +1002,7 @@ async def _browser_agent(instruction: str, max_steps: int = 12):
 
             # If user also asked to summarize, fall through to LLM loop
             if not re.search(r'\b(summar\w+|recap|what.*about|read\s+it|tell me about it)\b', instruction, re.I):
-                await _send_response("[CORVUS]", final_reply)
-                audio = await _tts(final_reply)
-                if audio:
-                    await manager.broadcast({"type": "audio", "data": audio_to_base64(audio)})
+                await _send_response("[CORVUS]", final_reply)  # speaks internally
                 await manager.send_status("idle")
                 return
         except Exception as e:
@@ -1120,10 +1117,7 @@ async def _browser_agent(instruction: str, max_steps: int = 12):
     if not final_reply:
         final_reply = f"Browser task complete, sir. Current page: {current_url}"
 
-    await _send_response("[CORVUS]", final_reply)
-    audio = await _tts(final_reply)
-    if audio:
-        await manager.broadcast({"type": "audio", "data": audio_to_base64(audio)})
+    await _send_response("[CORVUS]", final_reply)  # speaks internally
     await manager.send_status("idle")
 
 
@@ -1493,10 +1487,7 @@ async def _move_window_to_monitor(text: str):
     except Exception as e:
         reply = f"Move failed: {e}"
 
-    await _send_response("[CORVUS]", reply)
-    audio_bytes = await _tts(reply)
-    if audio_bytes:
-        await manager.broadcast({"type": "audio", "data": audio_to_base64(audio_bytes)})
+    await _send_response("[CORVUS]", reply)  # speaks internally
 
 
 async def _handle_sleep():
@@ -1694,19 +1685,8 @@ async def _stream_response(user_input: str, augmented: str, pointer_element=None
             if sentence is None:    # sentinel
                 break
             try:
-                audio = await _tts(sentence)
-                if audio:
-                    # Broadcast audio chunk for this sentence
-                    await manager.broadcast({
-                        "type": "response",
-                        "data": {
-                            "id":        msg_id,
-                            "role":      "corvus",
-                            "content":   full_reply,
-                            "timestamp": datetime.now().isoformat(),
-                            "audioB64":  audio_to_base64(audio),
-                        },
-                    })
+                # Playback happens server-side; the text was already broadcast
+                await _tts(sentence)
             except Exception as e:
                 print(f"[CORVUS WS] TTS sentence error: {e}")
             finally:
@@ -1788,18 +1768,8 @@ async def _send_response(user_input: str, reply: str):
         pass
 
     try:
-        audio_bytes = await _tts(reply)
-        if audio_bytes:
-            await manager.broadcast({
-                "type": "response",
-                "data": {
-                    "id": msg_id,
-                    "role": "corvus",
-                    "content": reply,
-                    "timestamp": datetime.now().isoformat(),
-                    "audioB64": audio_to_base64(audio_bytes),
-                },
-            })
+        # Playback happens server-side; the text was already broadcast above
+        await _tts(reply)
     except Exception as e:
         print(f"[CORVUS WS] TTS error: {e}")
 
@@ -1841,7 +1811,6 @@ async def _on_boost_request(reason: str):
                     "role": "corvus",
                     "content": f"Cloud boost requested: {reason}. Say 'yes' or click approve to proceed.",
                     "timestamp": datetime.now().isoformat(),
-                    "audioB64": audio_to_base64(audio_bytes),
                 },
             })
     except Exception:
@@ -1866,7 +1835,6 @@ async def _on_boost_activate(seconds: int):
                     "role": "corvus",
                     "content": f"Cloud boost active — {minutes} minutes of cloud AI access granted.",
                     "timestamp": datetime.now().isoformat(),
-                    "audioB64": audio_to_base64(audio_bytes),
                 },
             })
     except Exception:
@@ -1890,7 +1858,6 @@ async def _on_boost_warning(seconds: int):
                     "role": "corvus",
                     "content": "Cloud boost ending in one minute, sir.",
                     "timestamp": datetime.now().isoformat(),
-                    "audioB64": audio_to_base64(audio_bytes),
                 },
             })
     except Exception:
@@ -1911,7 +1878,6 @@ async def _on_boost_expire():
                     "role": "corvus",
                     "content": "Cloud boost expired. Back to local AI, sir.",
                     "timestamp": datetime.now().isoformat(),
-                    "audioB64": audio_to_base64(audio_bytes),
                 },
             })
     except Exception:
@@ -2175,8 +2141,7 @@ def start_subsystems():
                         "role": "corvus",
                         "content": action.confirmation_prompt(),
                         "timestamp": datetime.now().isoformat(),
-                        "audioB64": audio_to_base64(audio_bytes),
-                    },
+                        },
                 })
         except Exception:
             pass
@@ -2203,8 +2168,7 @@ def start_subsystems():
                         "role": "corvus",
                         "content": "Action confirmation timed out. Cancelled.",
                         "timestamp": datetime.now().isoformat(),
-                        "audioB64": audio_to_base64(audio_bytes),
-                    },
+                        },
                 })
         except Exception:
             pass
@@ -2248,8 +2212,7 @@ def start_subsystems():
                         "role": "corvus",
                         "content": "Physical study mode active, sir.",
                         "timestamp": datetime.now().isoformat(),
-                        "audioB64": audio_to_base64(audio_bytes),
-                    },
+                        },
                 })
         except Exception:
             pass
@@ -2319,8 +2282,7 @@ def start_subsystems():
                         "role": "corvus",
                         "content": f"Video notes saved: {note.title}",
                         "timestamp": datetime.now().isoformat(),
-                        "audioB64": audio_to_base64(audio_bytes),
-                    },
+                        },
                 })
         except Exception:
             pass
