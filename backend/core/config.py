@@ -27,8 +27,12 @@ class Settings(BaseSettings):
     cloud_model: str = Field("gpt-4o", env="CLOUD_MODEL")
     cloud_vision_model: str = Field("gpt-4o", env="CLOUD_VISION_MODEL")
 
-    # ── Coder (Claude preferred, GPT-4o fallback) ─────────────────────────────
+    # ── Coder (Claude preferred, GPT-4o fallback, local Ollama offline) ──────
     coder_model: str = Field("claude-sonnet-4-6", env="CODER_MODEL")
+    # Local coding fallback — a purpose-built coder model beats the 3B chat
+    # model at strict-JSON patch generation. Latency-tolerant path, so the
+    # bigger model is worth the partial CPU offload on 8 GB VRAM.
+    local_coder_model: str = Field("qwen2.5-coder:14b", env="LOCAL_CODER_MODEL")
 
     # ── Vision triggers ───────────────────────────────────────────────────────
     # 0 = disabled (analysis only on explicit scan/wake command — recommended)

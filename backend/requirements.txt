@@ -39,6 +39,13 @@ sounddevice==0.5.1
 soundfile==0.12.1
 
 # ── Vector memory ─────────────────────────────────────────────────────────────
+# IMPORTANT: install with --no-deps then add deps manually — chromadb's
+# `onnxruntime` dependency clobbers onnxruntime-directml (the GPU runtime):
+#   pip install --no-deps chromadb==0.6.3
+#   pip install chroma-hnswlib posthog pypika mmh3 overrides bcrypt typer \
+#       tokenizers tenacity build importlib-resources opentelemetry-api \
+#       opentelemetry-sdk opentelemetry-exporter-otlp-proto-grpc \
+#       opentelemetry-instrumentation-fastapi
 chromadb==0.6.3                 # Persistent local vector DB
 
 # ── Cloud AI (optional) ───────────────────────────────────────────────────────

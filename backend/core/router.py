@@ -156,7 +156,10 @@ class AIRouter:
                 "messages":   messages,
                 "stream":     False,
                 "keep_alive": -1,  # never unload
-                "options":    {"temperature": temperature, "num_predict": max_tokens, "num_gpu": 999},
+                # 8k ctx: system prompt + 40-message history + memory context
+                # overflow the 4k default and Ollama truncates silently.
+                "options":    {"temperature": temperature, "num_predict": max_tokens,
+                               "num_gpu": 999, "num_ctx": 8192},
             }
             r = await client.post(
                 f"{settings.ollama_base_url}/api/chat",
@@ -197,7 +200,8 @@ class AIRouter:
             "messages":   messages,
             "stream":     True,
             "keep_alive": -1,
-            "options":    {"temperature": temperature, "num_predict": max_tokens, "num_gpu": 999},
+            "options":    {"temperature": temperature, "num_predict": max_tokens,
+                           "num_gpu": 999, "num_ctx": 8192},
         }
 
         buf = ""
