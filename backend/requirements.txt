@@ -1,0 +1,56 @@
+# ── Web framework ─────────────────────────────────────────────────────────────
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+websockets==14.1
+python-dotenv==1.0.1
+python-multipart==0.0.17
+httpx==0.28.1
+aiofiles==24.1.0
+pydantic==2.10.3
+pydantic-settings==2.6.1
+
+# ── Local AI — STT ────────────────────────────────────────────────────────────
+faster-whisper==1.1.1
+# torch with CUDA (install separately):
+# pip install torch --index-url https://download.pytorch.org/whl/cu121
+
+# ── Local AI — TTS ────────────────────────────────────────────────────────────
+# Piper: download binary → https://github.com/rhasspy/piper/releases
+# kokoro-onnx==0.4.9            # Uncomment for Kokoro TTS
+
+# ── Vision / webcam ───────────────────────────────────────────────────────────
+opencv-python==4.10.0.84
+pillow==11.0.0
+numpy==1.26.4
+mediapipe==0.10.18              # Hand gesture recognition (local, CPU)
+
+# ── GPU acceleration — ONNX + DirectML (AMD RX 6600) ─────────────────────────
+# IMPORTANT: onnxruntime-directml conflicts with plain onnxruntime.
+# Run scripts/setup_gpu.py to install correctly (it uninstalls onnxruntime first).
+# onnxruntime-directml>=1.20.0   # uncomment ONLY after running setup_gpu.py
+# ultralytics>=8.3.0             # for model export — run setup_gpu.py instead
+
+# ── Screen capture (multi-monitor) ────────────────────────────────────────────
+mss==9.0.2                      # Fast multi-monitor screenshot
+
+# ── Audio I/O ─────────────────────────────────────────────────────────────────
+pyaudio==0.2.14
+sounddevice==0.5.1
+soundfile==0.12.1
+
+# ── Vector memory ─────────────────────────────────────────────────────────────
+chromadb==0.6.3                 # Persistent local vector DB
+
+# ── Cloud AI (optional) ───────────────────────────────────────────────────────
+openai==1.57.0                  # Only used if CLOUD_MODE=true
+anthropic==0.43.0               # Claude API — preferred for code editing
+
+# ── Browser automation ────────────────────────────────────────────────────────
+playwright==1.49.0              # pip install playwright && playwright install chromium
+
+# ── System monitoring ─────────────────────────────────────────────────────────
+psutil==6.1.1                  # CPU, RAM, disk, battery, network stats
+
+# ── Utils ─────────────────────────────────────────────────────────────────────
+rich==13.9.4
+scipy==1.14.1

@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+node_modules/
+dist/
+.logs/
+*.log
+backend/models/
+backend/yolov8n-pose.pt
+frontend/public/mediapipe-wasm/
+frontend/public/models/
+backend/.env
+vault/
+memory/
