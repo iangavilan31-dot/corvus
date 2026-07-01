@@ -215,6 +215,17 @@ async def brain_graph(limit: int = 4000, k: int = 3):
         return JSONResponse({"count": 0, "nodes": [], "edges": [], "error": str(e)})
 
 
+@router.get("/projects/pulse")
+async def projects_pulse():
+    """What CORVUS knows about project activity — current project + today's
+    per-project change counts across the entire workspace."""
+    try:
+        from core.project_pulse import project_pulse
+        return JSONResponse({"ok": True, **project_pulse.status()})
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)})
+
+
 @router.get("/memory")
 async def memory_content(id: str):
     """The REAL content behind a brain particle — title, body, the day it's

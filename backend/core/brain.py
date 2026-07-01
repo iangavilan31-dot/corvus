@@ -375,6 +375,13 @@ class CORVUSBrain:
             except Exception:
                 return ""
 
+        async def _pulse_ctx():
+            try:
+                from .project_pulse import project_pulse
+                return project_pulse.get_brain_context() or ""
+            except Exception:
+                return ""
+
         parts = await asyncio.gather(
             _intent_hint(),
             _friction_hint(),
@@ -384,6 +391,7 @@ class CORVUSBrain:
             _cognitive_ctx(),
             _intent_buffer_ctx(),
             _personality_hint(),
+            _pulse_ctx(),
         )
         return "\n".join(p for p in parts if p)
 

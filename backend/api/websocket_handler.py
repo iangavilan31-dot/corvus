@@ -2312,6 +2312,15 @@ def start_subsystems():
     except Exception as e:
         print(f"[CORVUS] Ambient Genius error: {e}")
 
+    # Project Pulse — remembers EVERY project Ian works on, automatically
+    try:
+        from core.project_pulse import project_pulse
+        project_pulse.set_broadcast(manager.broadcast)
+        asyncio.create_task(project_pulse.run())
+        print("[CORVUS] Project Pulse online")
+    except Exception as e:
+        print(f"[CORVUS] Project Pulse error: {e}")
+
     # Gaze tracker — FaceMesh iris (optional, graceful if mediapipe missing)
     try:
         from core.gaze_tracker import gaze_tracker
