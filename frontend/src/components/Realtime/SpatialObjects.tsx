@@ -653,10 +653,10 @@ const BRAIN_VERT = /* glsl */`
     vCol = aCol;   // category-tinted on the CPU side
     vTw = 0.5 + 0.5 * sin(uTime * (1.6 + aHasMem * 1.4) + aSize * 8.0);
     vec4 mv = modelViewMatrix * vec4(position,1.0);
-    // Lighter, airier particles — memories still distinct but the whole brain
-    // breathes more openly rather than feeling dense/heavy.
-    float sz = aSize * (2.6 + aHasMem * 3.0);
-    gl_PointSize = clamp(sz * (260.0 / max(-mv.z, 0.1)), 1.2, 10.0);
+    // Memories must be UNMISTAKABLE against the ambient dust — noticeably
+    // larger; the frag shader also recedes non-memory dots.
+    float sz = aSize * (2.2 + aHasMem * 4.6);
+    gl_PointSize = clamp(sz * (260.0 / max(-mv.z, 0.1)), 1.2, 12.0);
     gl_Position = projectionMatrix * mv;
   }
 `
@@ -677,6 +677,8 @@ const BRAIN_FRAG = /* glsl */`
     // blowing out white, sparse shells stay luminous.
     float densNorm = 1.0 / (0.55 + vDens * 0.055);
     float s = (glow * (0.30 + vMem * 0.26) + core * 0.62) * densNorm;
+    // Ambient dust recedes hard — every bright dot IS a real, openable memory.
+    s *= mix(0.38, 1.0, vMem);
     if (s <= 0.004) discard;
     float lift = (0.62 + vTw * 0.30) * (1.0 + vMem * 0.4);
     // memories pull slightly toward warm white at the core for richness
@@ -974,7 +976,20 @@ function Memory({ o }: { o: SObj }) {
           overflow: 'hidden',
           transformOrigin: 'bottom center',
           animation: 'novaMemOpen .5s cubic-bezier(.22,1,.36,1) both',
+          pointerEvents: 'auto',           // the card is a real surface — closable, navigable
+          position: 'relative',
         }}>
+          <button
+            onClick={() => { o.dying = true; o.dyingSince = performance.now() }}
+            style={{
+              position: 'absolute', top: 8, right: 10, zIndex: 2,
+              background: 'transparent', border: 'none', cursor: 'pointer',
+              color: 'rgba(200,200,206,0.55)', fontSize: 14, lineHeight: 1,
+              padding: 4, fontFamily: 'inherit',
+            }}
+            onMouseEnter={e => { (e.target as HTMLElement).style.color = 'rgba(245,245,247,0.95)' }}
+            onMouseLeave={e => { (e.target as HTMLElement).style.color = 'rgba(200,200,206,0.55)' }}
+          >✕</button>
           <style>{`@keyframes novaMemOpen{0%{opacity:0;transform:scale(.62) translateY(16px);filter:blur(6px)}100%{opacity:1;transform:scale(1) translateY(0);filter:blur(0)}}`}</style>
           {o.memDay && (
             <div style={{
@@ -1013,10 +1028,23 @@ function Memory({ o }: { o: SObj }) {
               }}>RELATED MEMORIES{o.memConnCount ? ` · ${o.memConnCount}` : ''}</div>
               <div style={{ display: 'flex', flexDirection: 'column' }}>
                 {o.memConns.slice(0, 5).map((c, ci) => (
-                  <div key={c.id} style={{
-                    padding: '7px 0',
-                    borderTop: ci > 0 ? '1px solid rgba(255,255,255,0.05)' : 'none',
-                  }}>
+                  <div key={c.id}
+                    onClick={() => {
+                      // Navigate the knowledge graph: bloom the related memory
+                      // beside this card. Falls back gracefully if unindexed.
+                      const idx = MEM_INDEX.get(c.id)
+                      if (idx !== undefined) {
+                        bloomMemoryCard(idx, o.pos.clone().add(new THREE.Vector3(1.1, 0.1, 0.05)))
+                      }
+                    }}
+                    style={{
+                      padding: '7px 0', cursor: 'pointer',
+                      borderTop: ci > 0 ? '1px solid rgba(255,255,255,0.05)' : 'none',
+                      transition: 'background .15s ease',
+                    }}
+                    onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = 'rgba(232,200,144,0.06)' }}
+                    onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'transparent' }}
+                  >
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'baseline' }}>
                       <span style={{
                         fontSize: 11.5, fontWeight: 500, color: 'rgba(240,236,226,0.95)',

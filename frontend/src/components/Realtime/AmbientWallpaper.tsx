@@ -46,24 +46,24 @@ function Clock() {
   const date = now.toLocaleDateString('en-US', {
     weekday: 'long', month: 'long', day: 'numeric',
   })
+  // Reference aesthetic (corvus-phase-idle): the clock is an INSTRUMENT in
+  // the corner, not a billboard. Small, tracked, bottom-right.
   return (
     <div style={{
-      position: 'fixed', left: '50%', bottom: '9vh', transform: 'translateX(-50%)',
-      textAlign: 'center', pointerEvents: 'none',
+      position: 'fixed', right: 44, bottom: 34,
+      textAlign: 'right', pointerEvents: 'none',
     }}>
       <div style={{
-        fontFamily: LABEL, fontWeight: 300, fontSize: 'clamp(64px, 8vw, 128px)',
-        lineHeight: 1, letterSpacing: '0.06em', color: 'rgba(235,240,246,0.85)',
-        textShadow: '0 2px 40px rgba(0,0,0,0.6)',
+        fontFamily: MONO, fontWeight: 400, fontSize: 15,
+        letterSpacing: '0.3em', color: 'rgba(190,214,228,0.62)',
         fontVariantNumeric: 'tabular-nums',
+        textShadow: '0 0 18px rgba(110,180,220,0.25)',
       }}>
-        {hh}
-        <span style={{ opacity: 0.35, padding: '0 0.06em' }}>:</span>
-        {mm}
+        {hh}:{mm}
       </div>
       <div style={{
-        marginTop: 10, fontFamily: MONO, fontSize: 10, letterSpacing: '0.42em',
-        textTransform: 'uppercase', color: 'rgba(200,214,226,0.5)',
+        marginTop: 5, fontFamily: MONO, fontSize: 8, letterSpacing: '0.4em',
+        textTransform: 'uppercase', color: 'rgba(170,196,212,0.32)',
       }}>{date}</div>
     </div>
   )
@@ -211,22 +211,29 @@ export default function AmbientWallpaper() {
         </div>
       )}
 
-      {/* Tiny presence mark, bottom-left, replaces all chrome */}
+      {/* Corner instrumentation — matches the reference idle frame */}
       {active && (
-        <div style={{
-          position: 'fixed', left: 40, bottom: 34,
-          fontFamily: MONO, fontSize: 9, letterSpacing: '0.5em',
-          color: 'rgba(210,218,226,0.35)',
-          display: 'flex', alignItems: 'center', gap: 10,
-        }}>
-          <span style={{
-            width: 4, height: 4, borderRadius: '50%',
-            background: 'rgba(232,200,144,0.6)',
-            animation: 'novaBreath 4.5s ease-in-out infinite',
-          }} />
-          <style>{'@keyframes novaBreath{0%,100%{opacity:.4}50%{opacity:1}}'}</style>
-          NOVA · AMBIENT
-        </div>
+        <>
+          <div style={{
+            position: 'fixed', left: 44, bottom: 34,
+            fontFamily: MONO, fontSize: 9, letterSpacing: '0.5em',
+            color: 'rgba(170,196,212,0.38)',
+            display: 'flex', alignItems: 'center', gap: 10,
+          }}>
+            <span style={{
+              width: 4, height: 4, borderRadius: '50%',
+              background: 'rgba(120,200,240,0.65)',
+              animation: 'novaBreath 4.5s ease-in-out infinite',
+            }} />
+            <style>{'@keyframes novaBreath{0%,100%{opacity:.4}50%{opacity:1}}'}</style>
+            AVAILABLE
+          </div>
+          <div style={{
+            position: 'fixed', left: 44, top: 30,
+            fontFamily: MONO, fontSize: 9, letterSpacing: '0.5em',
+            color: 'rgba(170,196,212,0.30)',
+          }}>01&nbsp;&nbsp;&nbsp;IDLE</div>
+        </>
       )}
     </div>
   )
