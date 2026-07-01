@@ -65,6 +65,8 @@ interface SObj {
   // memory orbs carry the title of the actual Obsidian note they were
   // plucked from, so the user knows what they're holding.
   label?: string
+  // brain-only: the scale it had before a spotlight zoomed it (restored on clear)
+  spotBase?: number
 }
 
 let uid = 1
@@ -485,10 +487,39 @@ function buildBrainGeometry() {
     sizeA[i] = 0.55 + rnd() * 0.9
     catA[i] = ci
   }
+  // ── Depth-aware density normalization ────────────────────────────────────
+  // Count neighbours per particle with a spatial hash grid, then divide each
+  // particle's alpha by its local density in the shader. Integrated
+  // brightness becomes uniform across dense cores and sparse shells —
+  // physically-motivated tone control instead of hand-tuned constants.
+  const densA = new Float32Array(N)
+  {
+    const CELL = 0.20
+    const grid = new Map<number, number>()
+    const keyOf = (x: number, y: number, z: number) =>
+      ((Math.floor(x / CELL) + 64) << 14) | ((Math.floor(y / CELL) + 64) << 7) | (Math.floor(z / CELL) + 64)
+    for (let i = 0; i < N; i++) {
+      const k = keyOf(pos[i*3], pos[i*3+1], pos[i*3+2])
+      grid.set(k, (grid.get(k) || 0) + 1)
+    }
+    for (let i = 0; i < N; i++) {
+      let count = 0
+      const bx = Math.floor(pos[i*3] / CELL), by = Math.floor(pos[i*3+1] / CELL), bz = Math.floor(pos[i*3+2] / CELL)
+      for (let dx = -1; dx <= 1; dx++)
+        for (let dy = -1; dy <= 1; dy++)
+          for (let dz = -1; dz <= 1; dz++) {
+            const k = ((bx + dx + 64) << 14) | ((by + dy + 64) << 7) | (bz + dz + 64)
+            count += grid.get(k) || 0
+          }
+      densA[i] = count
+    }
+  }
+
   const g = new THREE.BufferGeometry()
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3))
   g.setAttribute('aCol', new THREE.BufferAttribute(colA, 3))
   g.setAttribute('aSize', new THREE.BufferAttribute(sizeA, 1))
+  g.setAttribute('aDens', new THREE.BufferAttribute(densA, 1))
   // Per-particle "has a real memory attached" flag — drives the brighter
   // warm rendering for plucking targets.
   const memA = BRAIN_HAS_MEM_CACHE
@@ -583,12 +614,14 @@ const EDGE_FRAG = /* glsl */`
 
 const BRAIN_VERT = /* glsl */`
   attribute vec3 aCol; attribute float aSize; attribute float aHasMem;
-  attribute float aCat;
+  attribute float aCat; attribute float aDens;
   varying vec3 vCol; varying float vTw; varying float vMem; varying float vCat;
+  varying float vDens;
   uniform float uTime;
   void main(){
     vMem = aHasMem;
     vCat = aCat;
+    vDens = aDens;
     vCol = aCol;   // category-tinted on the CPU side
     vTw = 0.5 + 0.5 * sin(uTime * (1.6 + aHasMem * 1.4) + aSize * 8.0);
     vec4 mv = modelViewMatrix * vec4(position,1.0);
@@ -602,6 +635,7 @@ const BRAIN_VERT = /* glsl */`
 const BRAIN_FRAG = /* glsl */`
   precision highp float;
   varying vec3 vCol; varying float vTw; varying float vMem; varying float vCat;
+  varying float vDens;
   uniform float uSpot;     // -1 = no spotlight, else category index to isolate
   void main(){
     vec2 c = gl_PointCoord - 0.5;
@@ -610,10 +644,11 @@ const BRAIN_FRAG = /* glsl */`
     // memory-bearing nodes, gentle falloff for ambient ones.
     float glow = exp(-d * d * (3.4 - vMem * 0.6));
     float core = exp(-d * d * 16.0) * (0.6 + vMem * 0.8);   // hot centre
-    // Alpha headroom: with ~3000 additive particles the dense center used to
-    // saturate to pure white — keep individual dots dim so HUE survives
-    // stacking (blue+blue = brighter blue, not white).
-    float s = glow * (0.16 + vMem * 0.16) + core * 0.42;
+    // Density normalization: divide by local neighbour count so integrated
+    // brightness stays uniform — dense cores keep their HUE instead of
+    // blowing out white, sparse shells stay luminous.
+    float densNorm = 1.0 / (0.55 + vDens * 0.055);
+    float s = (glow * (0.30 + vMem * 0.26) + core * 0.62) * densNorm;
     if (s <= 0.004) discard;
     float lift = (0.62 + vTw * 0.30) * (1.0 + vMem * 0.4);
     // memories pull slightly toward warm white at the core for richness
@@ -623,6 +658,8 @@ const BRAIN_FRAG = /* glsl */`
     gl_FragColor = vec4(col, s * lift * spotDim);
   }
 `
+
+const _SPOT_FWD = new THREE.Vector3(0, 0, 1)
 
 function Brain({ o }: { o: SObj }) {
   const groupRef = useRef<THREE.Group>(null)
@@ -644,18 +681,78 @@ function Brain({ o }: { o: SObj }) {
     uniforms: { uTime: { value: 0 }, uSpot: { value: -1 } },
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   }), [])
-  useFrame(({ clock }) => {
+
+  // ── Hover label: point at a node with the mouse → its real title appears ──
+  const [hoverIdx, setHoverIdx] = useState(-1)
+  const { raycaster } = useThree()
+  const hoverMem = hoverIdx >= 0 && MEMORIES && hoverIdx < MEMORIES.length ? MEMORIES[hoverIdx] : null
+  const hoverPos: [number, number, number] | null = hoverMem
+    ? [BRAIN_POS_CACHE[hoverIdx*3], BRAIN_POS_CACHE[hoverIdx*3+1], BRAIN_POS_CACHE[hoverIdx*3+2]]
+    : null
+  const hoverCat = hoverMem
+    ? BRAIN_CATEGORIES[Math.max(0, BRAIN_CAT_CACHE[hoverIdx])] : null
+
+  useFrame(({ clock }, dt) => {
     pmat.uniforms.uTime.value = clock.elapsedTime
     emat.uniforms.uTime.value = clock.elapsedTime
     const spot = getBrainSpotlight()
     const spotIdx = spot ? CAT_INDEX[spot] : -1
     pmat.uniforms.uSpot.value = spotIdx
     emat.uniforms.uSpot.value = spotIdx
+    // picking threshold tracks world size so hover works at any stretch
+    raycaster.params.Points.threshold = 0.045 * Math.max(0.5, o.scale)
+
+    // ── Zoom-to-cluster: "show goals" rotates that lobe to face you and
+    // breathes the brain up; clearing the spotlight returns it. Never
+    // fights the user: only while free and not mid-gesture.
+    if (spot && o.grab === 'free' && getSpatialMode() === 'free' && !o.dying) {
+      if (o.spotBase === undefined) o.spotBase = o.scale
+      const c = BRAIN_CATEGORIES[spotIdx].center
+      const dir = new THREE.Vector3(c[0], c[1], c[2]).normalize()
+      const target = new THREE.Quaternion().setFromUnitVectors(dir, _SPOT_FWD)
+      o.quat.slerp(target, Math.min(1, dt * 2.6))
+      const want = Math.min(o.spotBase * 1.45, 20)
+      o.scale += (want - o.scale) * Math.min(1, dt * 2.6)
+    } else if (!spot && o.spotBase !== undefined) {
+      o.scale += (o.spotBase - o.scale) * Math.min(1, dt * 2.6)
+      if (Math.abs(o.scale - o.spotBase) < 0.02) { o.scale = o.spotBase; o.spotBase = undefined }
+    }
   })
   return (
     <group ref={groupRef}>
       <lineSegments geometry={edges} material={emat} />
-      <points geometry={pts} material={pmat} />
+      <points
+        geometry={pts} material={pmat}
+        onPointerMove={(e) => {
+          const idx = e.index ?? -1
+          setHoverIdx(idx >= 0 && MEMORIES && idx < MEMORIES.length ? idx : -1)
+        }}
+        onPointerOut={() => setHoverIdx(-1)}
+      />
+      {hoverMem && hoverPos && hoverCat && (
+        <Html position={hoverPos} center style={{ pointerEvents: 'none' }} zIndexRange={[40, 0]}>
+          <div style={{
+            transform: 'translateY(-18px)',
+            fontFamily: "-apple-system, 'Inter', 'Segoe UI', system-ui, sans-serif",
+            whiteSpace: 'nowrap', textAlign: 'center',
+            animation: 'novaHoverIn .18s cubic-bezier(.22,1,.36,1) both',
+          }}>
+            <style>{`@keyframes novaHoverIn{0%{opacity:0;transform:translateY(-13px)}100%{opacity:1;transform:translateY(-18px)}}`}</style>
+            <div style={{
+              fontSize: 11.5, fontWeight: 560, color: 'rgba(245,245,247,0.96)',
+              background: 'rgba(10,10,12,0.82)', padding: '4px 10px',
+              border: `1px solid ${hoverCat.color}55`, borderRadius: 6,
+              backdropFilter: 'blur(12px)', maxWidth: 260,
+              overflow: 'hidden', textOverflow: 'ellipsis',
+            }}>{hoverMem.label}</div>
+            <div style={{
+              marginTop: 3, fontFamily: "'Share Tech Mono', monospace",
+              fontSize: 8, letterSpacing: 2, textTransform: 'uppercase',
+              color: hoverCat.color, opacity: 0.85,
+            }}>{hoverCat.key} · open: aim + say “open”</div>
+          </div>
+        </Html>
+      )}
       <BaseRing />
     </group>
   )

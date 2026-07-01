@@ -47,6 +47,7 @@ class ProjectPulse:
         self._state_path = Path(settings.sqlite_path).parent / 'project_pulse.json'
         self._last_scan: float = 0.0
         self._last_logged: dict[str, float] = {}   # project key -> ts
+        self._last_head: dict[str, str] = {}       # project key -> git HEAD sha
         self._today_counts: dict[str, int] = {}    # project key -> files today
         self._current: Optional[str] = None        # most recently active project
         self._current_ts: float = 0.0
@@ -59,6 +60,7 @@ class ProjectPulse:
             d = json.loads(self._state_path.read_text('utf-8'))
             self._last_scan = d.get('last_scan', 0.0)
             self._last_logged = d.get('last_logged', {})
+            self._last_head = d.get('last_head', {})
         except Exception:
             pass
 
@@ -68,6 +70,7 @@ class ProjectPulse:
             self._state_path.write_text(json.dumps({
                 'last_scan': self._last_scan,
                 'last_logged': self._last_logged,
+                'last_head': getattr(self, '_last_head', {}),
             }), 'utf-8')
         except Exception:
             pass
@@ -126,11 +129,39 @@ class ProjectPulse:
             print(f"[ProjectPulse] scan error: {e}")
         return out
 
+    # ── git awareness: WHAT changed, not just that work happened ─────────────
+    def _git_commits(self, key: str, proj: Path) -> list[str]:
+        """New commit subjects since the last scan's HEAD. Cheap: two git
+        calls only for repos, only when the project showed file activity."""
+        import subprocess
+        if not (proj / '.git').exists():
+            return []
+        try:
+            head = subprocess.run(
+                ['git', '-C', str(proj), 'rev-parse', 'HEAD'],
+                capture_output=True, text=True, timeout=10,
+            ).stdout.strip()
+            if not head:
+                return []
+            prev = self._last_head.get(key)
+            self._last_head[key] = head
+            if not prev or prev == head:
+                return []
+            r = subprocess.run(
+                ['git', '-C', str(proj), 'log', '--format=%s', '-n', '10', f'{prev}..HEAD'],
+                capture_output=True, text=True, timeout=10,
+            )
+            return [s.strip() for s in r.stdout.splitlines() if s.strip()]
+        except Exception:
+            return []
+
     # ── memory writes ────────────────────────────────────────────────────────
-    async def _log_activity(self, key: str, n_files: int):
+    async def _log_activity(self, key: str, n_files: int, commits: list[str] | None = None):
         cat, _, name = key.partition('/')
         day = datetime.now().strftime('%A %Y-%m-%d')
         summary = f"Worked on project '{name}' ({cat}) — {n_files}+ files changed. {day}."
+        if commits:
+            summary += " Commits: " + "; ".join(commits[:6]) + "."
         # 1. vector memory → semantic recall across sessions
         try:
             from .memory import memory
@@ -147,7 +178,10 @@ class ProjectPulse:
         # 3. Obsidian session note (the everlasting record)
         try:
             from .obsidian import vault
-            await vault.log_observation(f"Working on **{name}** ({cat}) — {n_files}+ files changed", "project")
+            line = f"Working on **{name}** ({cat}) — {n_files}+ files changed"
+            if commits:
+                line += " · " + "; ".join(commits[:3])
+            await vault.log_observation(line, "project")
         except Exception:
             pass
         # 4. live UI
@@ -187,10 +221,15 @@ class ProjectPulse:
                     self._today_counts[key] = self._today_counts.get(key, 0) + n
                     self._current = key
                     self._current_ts = now
+                    cat, _, pname = key.partition('/')
+                    commits = await asyncio.to_thread(
+                        self._git_commits, key, self.root / cat / pname)
                     last = self._last_logged.get(key, 0)
-                    if now - last >= COOLDOWN:
+                    # New commits always log (they carry the WHY); otherwise
+                    # respect the hourly cooldown.
+                    if commits or now - last >= COOLDOWN:
                         self._last_logged[key] = now
-                        await self._log_activity(key, n)
+                        await self._log_activity(key, n, commits)
                 if active:
                     await self._write_rollup()
                 self._save_state()

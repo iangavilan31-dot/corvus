@@ -357,8 +357,10 @@ export default function StandaloneBrain() {
       <SpatialPanels />
       <HandCursor />
 
-      {/* ── Cognition field + 3D spatial scene ── */}
-      <div style={{ position: 'fixed', inset: 0, zIndex: 1, pointerEvents: 'none' }}>
+      {/* ── Cognition field + 3D spatial scene ──
+          pointerEvents ON so brain nodes are hoverable (title labels).
+          Panels/HUD live at higher z-index and still receive events first. */}
+      <div style={{ position: 'fixed', inset: 0, zIndex: 1, pointerEvents: 'auto' }}>
         <DarkOrb base={0.28} cam={true} />
       </div>
 

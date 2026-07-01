@@ -35,13 +35,15 @@ _N_FRAMES    = 3000        # 30 seconds of audio
 _D_MODEL     = 384         # tiny hidden size
 _MAX_TOKENS  = 448
 
-# Whisper special token IDs (whisper-tiny.en vocab)
-_SOT            = 50258
-_LANG_EN        = 50259
-_TASK_TRANS     = 50359
-_NO_TIMESTAMPS  = 50363
-_EOT            = 50257
-_SPECIAL_CUTOFF = 50257    # all tokens >= this are special — stop generation
+# Whisper special token IDs — ENGLISH-ONLY (tiny.en) defaults. The .en vocab
+# is shifted vs multilingual (this was the bug that parked this module: the
+# old constants were the MULTILINGUAL ids — 50258/50259/50359 — which feed a
+# tiny.en decoder garbage and yield empty transcripts). The real ids are
+# re-derived from the tokenizer at load; these are the correct fallbacks.
+_SOT            = 50257    # <|startoftranscript|>  (en-only vocab)
+_NO_TIMESTAMPS  = 50362    # <|notimestamps|>       (en-only vocab)
+_EOT            = 50256    # <|endoftext|>          (en-only vocab)
+_SPECIAL_CUTOFF = 50256    # all tokens >= this are special — stop generation
 
 
 class _FakeSegment:
@@ -68,6 +70,12 @@ class WhisperONNX:
         self._ready     = False
         self._provider  = "CPU"
         self._mel_cache: Optional[np.ndarray] = None  # mel filterbank weights
+        # Special-token ids — corrected from the tokenizer at load
+        self._sot       = _SOT
+        self._eot       = _EOT
+        self._nots      = _NO_TIMESTAMPS
+        self._cutoff    = _SPECIAL_CUTOFF
+        self._prompt: list[int] = [_SOT, _NO_TIMESTAMPS]
 
     # ── Public API ─────────────────────────────────────────────────────────────
 
@@ -187,7 +195,7 @@ class WhisperONNX:
 
         This is O(N) vs O(N²) — makes inference fast even for long clips.
         """
-        prompt = [_SOT, _LANG_EN, _TASK_TRANS, _NO_TIMESTAMPS]
+        prompt = self._prompt
         gen_tokens: list[int] = []
 
         # ── Pass 1: run decoder with full prompt to seed KV cache ──────────────
@@ -200,7 +208,7 @@ class WhisperONNX:
         kv_cache = out1[1:]                        # list of KV tensors
 
         next_tok = int(np.argmax(logits1[0, -1, :]))
-        if next_tok >= _SPECIAL_CUTOFF:   # EOT or any other special token
+        if next_tok >= self._cutoff:   # EOT or any other special token
             return ""
         gen_tokens.append(next_tok)
 
@@ -233,7 +241,7 @@ class WhisperONNX:
                 kv_n     = out_n[1:]
 
                 next_tok = int(np.argmax(logits_n[0, -1, :]))
-                if next_tok >= _SPECIAL_CUTOFF:
+                if next_tok >= self._cutoff:
                     break
                 gen_tokens.append(next_tok)
 
@@ -250,7 +258,7 @@ class WhisperONNX:
                 feed_fb  = {"input_ids": all_ids, "encoder_hidden_states": encoder_out}
                 out_fb   = self._dec_sess.run(None, feed_fb)
                 next_tok = int(np.argmax(out_fb[0][0, -1, :]))
-                if next_tok >= _SPECIAL_CUTOFF:
+                if next_tok >= self._cutoff:
                     break
                 gen_tokens.append(next_tok)
 
@@ -282,6 +290,38 @@ class WhisperONNX:
                 self._tokenizer = WhisperTokenizer.from_pretrained("openai/whisper-tiny.en")
             except Exception as e:
                 print(f"[Whisper ONNX] Tokenizer unavailable: {e}")
+        self._derive_special_tokens()
+
+    def _derive_special_tokens(self):
+        """Read the REAL special-token ids from the tokenizer — the .en and
+        multilingual vocabs differ, and hardcoding the wrong set produces
+        empty transcripts. Builds the correct decoder prompt for either."""
+        tok = self._tokenizer
+        if tok is None:
+            return
+        try:
+            def tid(t: str) -> Optional[int]:
+                i = tok.convert_tokens_to_ids(t)
+                return None if i is None or i == tok.unk_token_id else int(i)
+
+            sot  = tid("<|startoftranscript|>")
+            eot  = tid("<|endoftext|>")
+            nots = tid("<|notimestamps|>")
+            if sot is None or eot is None or nots is None:
+                return
+            self._sot, self._eot, self._nots = sot, eot, nots
+            self._cutoff = eot            # every special id >= endoftext
+            lang = tid("<|en|>")
+            task = tid("<|transcribe|>")
+            if lang is not None and task is not None:
+                # multilingual export
+                self._prompt = [sot, lang, task, nots]
+            else:
+                # English-only export (tiny.en): no language/task tokens
+                self._prompt = [sot, nots]
+            print(f"[Whisper ONNX] prompt={self._prompt} eot={eot}")
+        except Exception as e:
+            print(f"[Whisper ONNX] token derivation failed (using .en defaults): {e}")
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────

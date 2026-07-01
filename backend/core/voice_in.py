@@ -42,6 +42,7 @@ class VoiceInput:
         self._pa     = None
         self._stream = None
         self._whisper_model = None
+        self._onnx          = None     # Whisper-ONNX DirectML (GPU partials)
         self._stt_engine    = "none"
         self._stt_backend   = "none"   # 'onnx' | 'faster-whisper' | 'none'
         self._partial_busy  = False  # guard: only one partial job at a time
@@ -57,10 +58,24 @@ class VoiceInput:
     # ── Model loading ──────────────────────────────────────────────────────────
 
     def _load_whisper(self) -> str:
-        # faster-whisper (CPU) takes priority — ONNX decoder has token-ID issues with tiny.en
-        # TODO: fix whisper_onnx.py decoder prompt for tiny.en and re-enable GPU path
         engine = settings.stt_engine.lower()
-        if engine == "faster-whisper":
+        # Whisper-ONNX on DirectML (GPU) — used for the latency-critical
+        # partial-transcript pass (tiny.en @ ~0.2s vs base.en CPU @ ~0.75s,
+        # measured). Final commands stay on base.en for accuracy unless
+        # STT_ENGINE=whisper-onnx forces GPU everywhere.
+        try:
+            from .whisper_onnx import whisper_onnx
+            if whisper_onnx.load():
+                self._onnx = whisper_onnx
+                print(f"[CORVUS STT] Whisper-ONNX online ({whisper_onnx.provider}) — GPU partials")
+        except Exception as e:
+            print(f"[CORVUS STT] Whisper-ONNX unavailable: {e}")
+        if engine == "whisper-onnx" and getattr(self, "_onnx", None):
+            self._whisper_model = self._onnx
+            self._stt_backend = "onnx"
+            print("[CORVUS STT] Whisper-ONNX is the PRIMARY engine (forced)")
+            return "whisper-onnx"
+        if engine in ("faster-whisper", "whisper-onnx"):
             try:
                 from faster_whisper import WhisperModel
                 device  = "cuda" if self._has_cuda() else "cpu"
@@ -78,6 +93,11 @@ class VoiceInput:
                 print("[CORVUS STT] faster-whisper not installed")
             except Exception as e:
                 print(f"[CORVUS STT] faster-whisper error: {e}")
+        # ONNX as full fallback if faster-whisper failed entirely
+        if getattr(self, "_onnx", None):
+            self._whisper_model = self._onnx
+            self._stt_backend = "onnx"
+            return "whisper-onnx"
         return "openai"
 
     def _has_cuda(self) -> bool:
@@ -139,6 +159,16 @@ class VoiceInput:
         if self._whisper_model is None:
             return ""
         try:
+            # HYBRID ROUTE: partials (beam_size=1, latency-critical, feed the
+            # live captions) go to the GPU ONNX engine when it's loaded —
+            # ~3.6× faster and frees the CPU while recording. Wake + final
+            # commands stay on base.en for accuracy.
+            onnx = getattr(self, '_onnx', None)
+            if beam_size <= 1 and onnx is not None and onnx.available \
+                    and self._stt_backend != "onnx":
+                segments, _ = onnx.transcribe(audio_bytes, language="en")
+                return " ".join(s.text for s in segments).strip()
+
             # ONNX backend — takes raw PCM bytes directly
             backend = getattr(self, '_stt_backend', 'faster-whisper')
             if backend == "onnx":
