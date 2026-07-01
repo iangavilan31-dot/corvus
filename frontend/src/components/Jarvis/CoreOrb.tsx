@@ -1,4 +1,5 @@
 import { useRef, useEffect, useMemo } from 'react'
+import { getBands, micActive } from '../Realtime/audioAnalyser'
 
 const PARTICLE_COUNT = 200
 const BASE_R = 145
@@ -70,8 +71,12 @@ export function CoreOrb({ state }: { state: string }) {
       const t     = tRef.current
       const pulse = 0.5 + 0.5 * Math.sin(t * 1.8)
 
+      // Voice-reactive swell — the RightHUD waveform samples the shared
+      // analyser every frame; here we only read the smoothed level.
+      const voice = micActive() ? getBands().level : 0
+
       // ── core glow ──────────────────────────────────────────────────────────
-      const coreR = 22 + pulse * 12
+      const coreR = 22 + pulse * 12 + voice * 26
       const core  = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR)
       core.addColorStop(0,   '#FFFFFF')
       core.addColorStop(0.3, color + 'EE')

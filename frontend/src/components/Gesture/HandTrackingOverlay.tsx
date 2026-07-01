@@ -229,7 +229,8 @@ export default function HandTrackingOverlay({
 
       // ── Index fingertip highlight ─────────────────────────────────────────
       const tipX = px(lm[8][0]); const tipY = py(lm[8][1]);
-      ctx.beginPath(); ctx.arc(tipX, tipY, 5, 0, Math.PI * 2);
+      const tipR = 5;
+      ctx.beginPath(); ctx.arc(tipX, tipY, tipR, 0, Math.PI * 2);
       ctx.fillStyle = `${accentColor}0.9)`; ctx.fill();
 
       // ── Air click ring (dwell fill) ───────────────────────────────────────
@@ -237,11 +238,11 @@ export default function HandTrackingOverlay({
         const cp = am.click_progress;
         // Background ring
         ctx.beginPath();
-        ctx.arc(tipX, tipY, rs + 6, 0, Math.PI * 2);
+        ctx.arc(tipX, tipY, tipR + 6, 0, Math.PI * 2);
         ctx.strokeStyle = 'rgba(0,255,144,0.1)'; ctx.lineWidth = 3; ctx.stroke();
         // Fill arc
         ctx.beginPath();
-        ctx.arc(tipX, tipY, rs + 6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * cp);
+        ctx.arc(tipX, tipY, tipR + 6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * cp);
         ctx.strokeStyle = `rgba(0,255,144,${0.6 + cp * 0.4})`; ctx.lineWidth = 3; ctx.stroke();
       }
 

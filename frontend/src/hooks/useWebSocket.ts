@@ -11,6 +11,7 @@ export function useWebSocket(onMessage: MessageHandler) {
   const reconnectTimer = useRef<ReturnType<typeof setTimeout>>()
   const handlerRef     = useRef(onMessage)
   const delayRef       = useRef(MIN_DELAY)
+  const disposedRef    = useRef(false)
   handlerRef.current   = onMessage
 
   const connect = useCallback(() => {
@@ -32,6 +33,10 @@ export function useWebSocket(onMessage: MessageHandler) {
     }
 
     ws.onclose = () => {
+      // A stale socket (unmount, or StrictMode's first mount — wsRef already
+      // points at the replacement) must NOT reconnect — otherwise every
+      // broadcast is handled twice (duplicate messages, duplicate React keys).
+      if (disposedRef.current || wsRef.current !== ws) return
       const delay = delayRef.current
       delayRef.current = Math.min(delay * 2, MAX_DELAY)  // exponential backoff
       reconnectTimer.current = setTimeout(connect, delay)
@@ -41,6 +46,7 @@ export function useWebSocket(onMessage: MessageHandler) {
   }, [])
 
   useEffect(() => {
+    disposedRef.current = false
     connect()
     // Allow any component to send through WS without prop drilling
     const outHandler = (e: Event) => {
@@ -51,6 +57,7 @@ export function useWebSocket(onMessage: MessageHandler) {
     }
     window.addEventListener('corvus_send', outHandler)
     return () => {
+      disposedRef.current = true
       clearTimeout(reconnectTimer.current)
       wsRef.current?.close()
       window.removeEventListener('corvus_send', outHandler)

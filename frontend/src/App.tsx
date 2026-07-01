@@ -184,7 +184,6 @@ export default function App() {
         <RightHUD
           messages={corvus.messages}
           state={corvus.state}
-          audioData={[]}
         />
       </div>
 

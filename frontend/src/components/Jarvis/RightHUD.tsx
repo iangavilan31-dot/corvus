@@ -1,16 +1,20 @@
 import { useEffect, useRef, useMemo } from 'react'
 import type { ConversationMessage } from '../../types/corvus'
+import { ensureMic, sampleAudio, getWave, micActive } from '../Realtime/audioAnalyser'
 
 interface Props {
   messages: ConversationMessage[]
   state: string
-  audioData: number[]
 }
 
-function Waveform({ audioData, state }: { audioData: number[]; state: string }) {
+// Live oscilloscope fed by the shared mic analyser. Falls back to a calm
+// synthetic trace until the mic is granted.
+function Waveform({ state }: { state: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const frameRef = useRef(0)
   const tRef = useRef(0)
+
+  useEffect(() => { ensureMic() }, [])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -36,25 +40,35 @@ function Waveform({ audioData, state }: { audioData: number[]; state: string }) 
 
       ctx.clearRect(0, 0, W, H)
 
-      const bins = audioData.length > 0 ? audioData : null
-      const step = W / (bins ? bins.length : 64)
-
       ctx.beginPath()
       ctx.strokeStyle = color + 'AA'
       ctx.lineWidth = 1.5
       ctx.shadowColor = color
       ctx.shadowBlur = 4
 
-      for (let i = 0; i < (bins ? bins.length : 64); i++) {
-        const x = i * step
-        let y: number
-        if (bins) {
-          y = cy - ((bins[i] / 255) * cy * (active ? 0.85 : 0.2))
-        } else {
-          const freq = active ? (1 + i * 0.15) : 0.4
-          y = cy - Math.sin(tRef.current + i * freq) * (active ? cy * 0.55 : cy * 0.08)
+      sampleAudio()
+      const wave = micActive() ? getWave() : null
+
+      if (wave) {
+        // Real-time oscilloscope: downsample the time-domain buffer
+        const POINTS = 96
+        const step = W / (POINTS - 1)
+        const stride = Math.floor(wave.length / POINTS)
+        for (let i = 0; i < POINTS; i++) {
+          const v = (wave[i * stride] - 128) / 128        // -1..1
+          const y = cy + v * cy * 0.92
+          const x = i * step
+          i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)
         }
-        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)
+      } else {
+        const N = 64
+        const step = W / N
+        for (let i = 0; i < N; i++) {
+          const freq = active ? (1 + i * 0.15) : 0.4
+          const y = cy - Math.sin(tRef.current + i * freq) * (active ? cy * 0.55 : cy * 0.08)
+          const x = i * step
+          i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)
+        }
       }
       ctx.stroke()
 
@@ -66,12 +80,12 @@ function Waveform({ audioData, state }: { audioData: number[]; state: string }) 
       cancelAnimationFrame(frameRef.current)
       ro.disconnect()
     }
-  }, [state, audioData])
+  }, [state])
 
   return <canvas ref={canvasRef} className="rh-waveform-canvas" />
 }
 
-export function RightHUD({ messages, state, audioData }: Props) {
+export function RightHUD({ messages, state }: Props) {
   const recent = useMemo(
     () => [...messages].reverse().slice(0, 20),
     [messages],
@@ -82,7 +96,7 @@ export function RightHUD({ messages, state, audioData }: Props) {
       <div className="rh-section">
         <div className="rh-section-title">AUDIO</div>
         <div className="rh-waveform">
-          <Waveform audioData={audioData} state={state} />
+          <Waveform state={state} />
         </div>
       </div>
 

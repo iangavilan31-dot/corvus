@@ -1149,7 +1149,7 @@ export default function ObsidianBrain({ onClose }: Props) {
               <BrainNucleus />
               <NeuralDust />
               {BRAIN_REGIONS.map(r => <RegionAxon key={r.id} region={r} />)}
-              {BRAIN_REGIONS.map(r => <RegionLabel key={r.id} region={r} />)}
+              {BRAIN_REGIONS.map(r => <RegionLabel key={r.id} region={r} neurons={0} firing={0} />)}
               <OrbitControls autoRotate autoRotateSpeed={0.3} makeDefault />
               <ambientLight intensity={0.08} />
               <pointLight position={[0, 0, 0]} intensity={4} color="#0066CC" distance={40} />

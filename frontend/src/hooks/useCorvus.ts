@@ -14,6 +14,11 @@ import {
 } from '../types/corvus'
 import { useWebSocket } from './useWebSocket'
 
+// Date.now() alone collides when two messages land in the same millisecond
+// (e.g. final transcript + locally-added user message) → duplicate React keys.
+let _msgSeq = 0
+const nextMsgId = (prefix: string) => `${prefix}-${Date.now()}-${++_msgSeq}`
+
 export interface CorvusStore {
   state: CorvusState
   statusMessage: string
@@ -272,7 +277,7 @@ export function useCorvus(): CorvusStore {
         setTranscript(msg.data.final ? '' : msg.data.text)
         if (msg.data.final && msg.data.text) {
           setMessages(prev => [...prev, {
-            id: `user-${Date.now()}`,
+            id: nextMsgId('user'),
             role: 'user' as const,
             content: msg.data.text,
             timestamp: new Date().toISOString(),
@@ -528,7 +533,7 @@ export function useCorvus(): CorvusStore {
   const sendText = useCallback((text: string) => {
     if (!text.trim()) return
     setMessages(prev => [...prev, {
-      id: `user-${Date.now()}`,
+      id: nextMsgId('user'),
       role: 'user' as const,
       content: text,
       timestamp: new Date().toISOString(),
