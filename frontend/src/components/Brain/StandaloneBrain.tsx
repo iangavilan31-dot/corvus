@@ -6,6 +6,7 @@ import DailyBriefing from '../Realtime/DailyBriefing'
 import HandDiagnostics from '../Realtime/HandDiagnostics'
 import CommandHelp from '../Realtime/CommandHelp'
 import DarkOrb from '../Realtime/DarkOrb'
+import AmbientWallpaper from '../Realtime/AmbientWallpaper'
 import { ensureHands, stopHands, getHandStream, getHand, getHandB, getSkeleton, HAND_BONES } from '../Realtime/handTracker'
 import type { Pt } from '../Realtime/handTracker'
 import { spatial } from '../Realtime/spatialState'
@@ -367,14 +368,38 @@ export default function StandaloneBrain() {
       {/* ── Environmental voice feedback — replaces the waveform bar ── */}
       <EnvVoice />
 
-      {/* ── Daily Command Center — calm briefing on open ── */}
-      <DailyBriefing />
+      {/* Chrome layer — recedes when NOVA becomes a living wallpaper (idle) */}
+      <div className="nova-chrome">
+        {/* ── Daily Command Center — calm briefing on open ── */}
+        <DailyBriefing />
 
-      {/* ── Dev diagnostics (toggle D) — live tracking signals for tuning ── */}
-      <HandDiagnostics />
+        {/* ── Dev diagnostics (toggle D) — live tracking signals for tuning ── */}
+        <HandDiagnostics />
 
-      {/* ── Command cheatsheet (toggle H) — discoverable voice + gesture map ── */}
-      <CommandHelp />
+        {/* ── Command cheatsheet (toggle H) — discoverable voice + gesture map ── */}
+        <CommandHelp />
+
+        {/* ── The ONLY persistent chrome: tiny CORVUS mark + a status dot ── */}
+        <div style={{ position: 'fixed', top: 28, left: 40, zIndex: 5,
+          fontFamily: MONO, fontSize: 10, letterSpacing: 5, fontWeight: 400,
+          color: 'rgba(225,225,228,0.42)', display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span style={{ width: 5, height: 5, borderRadius: '50%',
+            background: 'rgba(220,220,224,0.55)' }} />
+          NOVA
+        </div>
+
+        {/* One-time immersive hint — disappears the moment you click/press F. */}
+        {showFsHint && (
+          <div style={{
+            position: 'fixed', bottom: 30, left: '50%', transform: 'translateX(-50%)',
+            zIndex: 5, fontFamily: MONO, fontSize: 10, letterSpacing: 3,
+            color: 'rgba(225,225,228,0.40)', pointerEvents: 'none',
+            transition: 'opacity .3s ease',
+          }}>
+            CLICK ANYWHERE · OR PRESS F · FOR IMMERSIVE
+          </div>
+        )}
+      </div>
 
       {/* ── Ambient "Explain Reality" readout — NOVA narrates what it sees ── */}
       <SpatialReadout />
@@ -382,26 +407,8 @@ export default function StandaloneBrain() {
       {/* ── Transient speech subtitle — appears as you speak ── */}
       <LiveTranscript />
 
-      {/* ── The ONLY persistent chrome: tiny CORVUS mark + a status dot ── */}
-      <div style={{ position: 'fixed', top: 28, left: 40, zIndex: 5,
-        fontFamily: MONO, fontSize: 10, letterSpacing: 5, fontWeight: 400,
-        color: 'rgba(225,225,228,0.42)', display: 'flex', alignItems: 'center', gap: 10 }}>
-        <span style={{ width: 5, height: 5, borderRadius: '50%',
-          background: 'rgba(220,220,224,0.55)' }} />
-        NOVA
-      </div>
-
-      {/* One-time immersive hint — disappears the moment you click/press F. */}
-      {showFsHint && (
-        <div style={{
-          position: 'fixed', bottom: 30, left: '50%', transform: 'translateX(-50%)',
-          zIndex: 5, fontFamily: MONO, fontSize: 10, letterSpacing: 3,
-          color: 'rgba(225,225,228,0.40)', pointerEvents: 'none',
-          transition: 'opacity .3s ease',
-        }}>
-          CLICK ANYWHERE · OR PRESS F · FOR IMMERSIVE
-        </div>
-      )}
+      {/* ── Living wallpaper — CORVUS as the resting state of the desktop ── */}
+      <AmbientWallpaper />
     </div>
   )
 }

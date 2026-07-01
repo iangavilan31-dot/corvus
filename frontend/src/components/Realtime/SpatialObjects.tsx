@@ -401,6 +401,28 @@ export function bloomMemoryCard(idx: number, at: THREE.Vector3): void {
   }
 }
 
+// ── Ambient wallpaper support ────────────────────────────────────────────────
+// When CORVUS has been idle long enough to become a living wallpaper, the
+// brain summons itself center-stage and rotates almost imperceptibly — the
+// knowledge universe as the resting state of the desktop.
+export function summonAmbientBrain(): void {
+  let b: SObj | undefined = undefined
+  for (let i = objects.length - 1; i >= 0; i--) {
+    if (objects[i].type === 'brain' && !objects[i].dying) { b = objects[i]; break }
+  }
+  if (!b) {
+    b = makeObj('brain', new THREE.Vector3(0, 0.15, 0.6))
+    objects.push(b)
+    mode.kind = 'free'
+    listeners.forEach(l => l())
+  }
+  b.spin.set(0, 0.045, 0)          // one revolution ≈ 2.3 minutes — glacial, alive
+}
+
+export function stillAmbientBrain(): void {
+  for (const o of objects) if (o.type === 'brain') o.spin.set(0, 0, 0)
+}
+
 export function dismissLastSpatial() {
   for (let i = objects.length - 1; i >= 0; i--) {
     if (!objects[i].dying) { objects[i].dying = true; listeners.forEach(l => l()); return }
